@@ -1,0 +1,15 @@
+# Build artifacts
+build/
+*.idsig
+
+# Signing keystore (keep private!)
+*.jks
+*.keystore
+
+# Local IDE / OS files
+local.properties
+.DS_Store
+*.log
+disabled_packages_*.txt
+swc_diagnostic_*.txt
+old_launcher_backup.txt

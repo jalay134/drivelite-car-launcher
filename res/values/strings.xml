@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">DriveLite</string>
+    <string name="swc_service_label">DriveLite Steering Wheel Controls</string>
+    <string name="swc_service_description">Captures and remaps steering wheel media, volume, call, and navigation buttons on car stereos.</string>
+    <string name="bixy_media_listener_label">Bixy Media Control (Android Auto &amp; Music)</string>
+</resources>
