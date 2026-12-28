@@ -1,6 +1,6 @@
 # DriveLite — Lightweight Offline Car Stereo Launcher
 
-An ultra-lightweight (~99 KB), zero-dependency, **100% offline** (no `INTERNET` permission) Android home screen launcher built for aftermarket car stereos (Android 6.0 – 14+).
+An ultra-lightweight (~105 KB), zero-dependency Android home screen launcher built for aftermarket car stereos (Android 6.0 – 14+). Core driving features work **100% offline**; Wi-Fi is used **only** for optional in-app GitHub updates.
 
 ![DriveLite Dashboard](docs/dashboard.png)
 
@@ -25,6 +25,10 @@ An ultra-lightweight (~99 KB), zero-dependency, **100% offline** (no `INTERNET` 
 - **Night / Screen-Off Clock Mode**
   - Pitch-black `#000000` dimmed clock (`DIM: ULTRA` / `DIM: LOW`) with burn-in pixel shift and optional whisper-dim trip stats
   - Single tap or side button (`Power`/`Home`/`Back`) wakes immediately
+- **Wi-Fi Auto-Update with Changelog (Built-in GitHub OTA)**
+  - When connected to Wi-Fi, automatically checks `jalay134/drivelite-car-launcher` releases (every 30 min or manually from `⚙ → Check for Updates`)
+  - Shows a dark **Update Available** popup with full release changelog, **Update Now** progress bar, **Later**, and **Skip**
+  - Verifies the downloaded APK and launches Android's installer right inside the stereo — no need to visit GitHub manually!
 - **Steering Wheel Controls (SWC) & Side Buttons**
   - Built-in live `keyCode` / `scanCode` tester and global remapper (`SWC` button)
   - Keeps stereo top system bar visible by default (`Hide Top Status Bar` toggle in Settings)

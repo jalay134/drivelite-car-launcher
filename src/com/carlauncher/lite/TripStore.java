@@ -42,6 +42,8 @@ public final class TripStore {
     private static final String KEY_BIXY_LAST_GREETING_MS = "bixy_last_greeting_ms";
     private static final String KEY_BIXY_MIC_ASKED = "bixy_mic_asked";
     private static final String KEY_HIDE_STATUS_BAR = "hide_status_bar";
+    private static final String KEY_LAST_UPDATE_CHECK_MS = "last_update_check_ms";
+    private static final String KEY_SKIPPED_UPDATE_VER = "skipped_update_version";
 
     public static final double KM_TO_MILES = 0.621371;
     public static final double METERS_PER_KM = 1000.0;
@@ -393,6 +395,22 @@ public final class TripStore {
 
     public void setHideStatusBar(boolean hide) {
         prefs.edit().putBoolean(KEY_HIDE_STATUS_BAR, hide).apply();
+    }
+
+    public long getLastUpdateCheckMs() {
+        return prefs.getLong(KEY_LAST_UPDATE_CHECK_MS, 0L);
+    }
+
+    public void setLastUpdateCheckMs(long ms) {
+        prefs.edit().putLong(KEY_LAST_UPDATE_CHECK_MS, ms).apply();
+    }
+
+    public String getSkippedUpdateVersion() {
+        return prefs.getString(KEY_SKIPPED_UPDATE_VER, "");
+    }
+
+    public void setSkippedUpdateVersion(String ver) {
+        prefs.edit().putString(KEY_SKIPPED_UPDATE_VER, ver != null ? ver : "").apply();
     }
 
     public static String formatDistance(double meters, boolean mph) {

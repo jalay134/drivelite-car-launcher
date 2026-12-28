@@ -1,14 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.carlauncher.lite"
-    android:versionCode="4"
-    android:versionName="1.2.0">
+    android:versionCode="5"
+    android:versionName="1.3.0">
 
     <uses-sdk
         android:minSdkVersion="23"
         android:targetSdkVersion="34" />
 
-    <!-- Strictly OFFLINE: NO INTERNET permission requested -->
+    <!-- Core launcher works 100% offline. INTERNET is used ONLY on Wi-Fi to check/download GitHub updates. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
@@ -132,6 +135,12 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
+
+        <provider
+            android:name=".ApkFileProvider"
+            android:authorities="com.carlauncher.lite.updates"
+            android:exported="false"
+            android:grantUriPermissions="true" />
 
     </application>
 

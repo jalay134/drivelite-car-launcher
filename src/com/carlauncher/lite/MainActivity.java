@@ -12,6 +12,10 @@ import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.location.LocationManager;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -30,6 +34,7 @@ import android.widget.BaseAdapter;
 import android.widget.GridView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -128,6 +133,12 @@ public class MainActivity extends Activity {
     private GradientDrawable bixyDotDrawable;
     private GradientDrawable bixyOverlayDotDrawable;
     private String lastTripSummaryText = "";
+
+    // Wi-Fi GitHub OTA update state
+    private ConnectivityManager.NetworkCallback wifiCallback;
+    private boolean wifiCallbackRegistered = false;
+    private boolean pendingInstallAfterPerm = false;
+    private boolean updateDialogShowing = false;
 
     private float lastSpeedKmh = 0f;
     private float lastAccuracyM = -1f;
@@ -257,6 +268,7 @@ public class MainActivity extends Activity {
         super.onResume();
         applySystemBarMode();
         registerGpsReceiver();
+        registerWifiUpdateCallback();
         syncLiveStateFromService();
         handler.removeCallbacks(clockRunnable);
         handler.post(clockRunnable);
@@ -266,6 +278,13 @@ public class MainActivity extends Activity {
         refreshBixyUI();
         if (hasLocationPermission()) {
             startTrackerService(null);
+        }
+        if (pendingInstallAfterPerm && AppUpdater.canInstallPackages(this)) {
+            pendingInstallAfterPerm = false;
+            AppUpdater.launchInstaller(this);
+        } else {
+            // Auto-check GitHub when stereo is on Wi-Fi (respects 30-min throttle)
+            checkForUpdates(false);
         }
     }
 
@@ -283,6 +302,7 @@ public class MainActivity extends Activity {
         handler.removeCallbacks(autoHideBixyRunnable);
         if (bixyWave != null) bixyWave.setMode(0);
         unregisterGpsReceiver();
+        unregisterWifiUpdateCallback();
     }
 
     @Override
@@ -1737,6 +1757,223 @@ public class MainActivity extends Activity {
         } catch (Exception ignored) {
         }
         receiverRegistered = false;
+    }
+
+    private void registerWifiUpdateCallback() {
+        if (wifiCallbackRegistered || Build.VERSION.SDK_INT < 23) return;
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return;
+            NetworkRequest req = new NetworkRequest.Builder()
+                    .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .build();
+            wifiCallback = new ConnectivityManager.NetworkCallback() {
+                @Override
+                public void onAvailable(Network network) {
+                    handler.postDelayed(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (!isFinishing() && !isDestroyed()) {
+                                checkForUpdates(false);
+                            }
+                        }
+                    }, 1_500L);
+                }
+            };
+            cm.registerNetworkCallback(req, wifiCallback);
+            wifiCallbackRegistered = true;
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void unregisterWifiUpdateCallback() {
+        if (!wifiCallbackRegistered || wifiCallback == null) return;
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm != null) cm.unregisterNetworkCallback(wifiCallback);
+        } catch (Exception ignored) {
+        }
+        wifiCallbackRegistered = false;
+        wifiCallback = null;
+    }
+
+    private void checkForUpdates(final boolean manual) {
+        if (manual) {
+            Toast.makeText(this, "Checking GitHub for updates...", Toast.LENGTH_SHORT).show();
+        }
+        AppUpdater.checkForUpdate(this, manual, new AppUpdater.CheckCallback() {
+            @Override
+            public void onUpdateAvailable(AppUpdater.UpdateInfo info) {
+                if (isFinishing() || isDestroyed()) return;
+                if (updateDialogShowing && !manual) return;
+                // Don't interrupt Night Clock Mode unless user manually asked
+                if (clockModeActive && !manual) return;
+                showUpdateDialog(info);
+            }
+
+            @Override
+            public void onUpToDate(String currentVersion) {
+                if (manual && !isFinishing()) {
+                    Toast.makeText(MainActivity.this,
+                            "You're up to date (v" + currentVersion + ")",
+                            Toast.LENGTH_SHORT).show();
+                }
+            }
+
+            @Override
+            public void onError(String message) {
+                if (manual && !isFinishing()) {
+                    Toast.makeText(MainActivity.this, message, Toast.LENGTH_LONG).show();
+                }
+            }
+        });
+    }
+
+    private void showUpdateDialog(final AppUpdater.UpdateInfo info) {
+        updateDialogShowing = true;
+
+        LinearLayout container = new LinearLayout(this);
+        container.setOrientation(LinearLayout.VERTICAL);
+        int pad = dp(18);
+        container.setPadding(pad, dp(10), pad, dp(8));
+
+        TextView tvMeta = new TextView(this);
+        tvMeta.setTextColor(Color.parseColor("#00D4AA"));
+        tvMeta.setTextSize(13f);
+        tvMeta.setText("Current: v" + info.currentVersion + "   →   New: v" + info.latestVersion);
+        container.addView(tvMeta);
+
+        TextView tvHeader = new TextView(this);
+        tvHeader.setTextColor(Color.parseColor("#8C9BB0"));
+        tvHeader.setTextSize(11f);
+        tvHeader.setPadding(0, dp(12), 0, dp(4));
+        tvHeader.setText("WHAT'S NEW (CHANGELOG)");
+        container.addView(tvHeader);
+
+        TextView tvLog = new TextView(this);
+        tvLog.setTextColor(Color.parseColor("#F4F7FB"));
+        tvLog.setTextSize(13f);
+        tvLog.setLineSpacing(dp(2), 1.0f);
+        tvLog.setText(info.changelog);
+        container.addView(tvLog);
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(container);
+
+        AlertDialog dialog = new AlertDialog.Builder(this, R.style.DarkDialogTheme)
+                .setTitle("Update Available · " + info.latestTag)
+                .setView(scroll)
+                .setPositiveButton("Update Now", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int which) {
+                        startUpdateDownload(info);
+                    }
+                })
+                .setNeutralButton("Skip", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int which) {
+                        TripStore.get(MainActivity.this).setSkippedUpdateVersion(info.latestTag);
+                    }
+                })
+                .setNegativeButton("Later", null)
+                .create();
+
+        dialog.setOnDismissListener(new DialogInterface.OnDismissListener() {
+            @Override
+            public void onDismiss(DialogInterface d) {
+                updateDialogShowing = false;
+            }
+        });
+        dialog.show();
+    }
+
+    private void startUpdateDownload(final AppUpdater.UpdateInfo info) {
+        final AppUpdater.CancelToken token = new AppUpdater.CancelToken();
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        int pad = dp(20);
+        box.setPadding(pad, dp(14), pad, dp(10));
+
+        final TextView tvProg = new TextView(this);
+        tvProg.setTextColor(Color.parseColor("#F4F7FB"));
+        tvProg.setTextSize(14f);
+        tvProg.setText("Connecting to GitHub...");
+        box.addView(tvProg);
+
+        final ProgressBar pb = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(12);
+        pb.setLayoutParams(lp);
+        pb.setMax(100);
+        pb.setIndeterminate(true);
+        box.addView(pb);
+
+        final AlertDialog dlDialog = new AlertDialog.Builder(this, R.style.DarkDialogTheme)
+                .setTitle("Downloading " + info.latestTag)
+                .setView(box)
+                .setCancelable(false)
+                .setNegativeButton("Cancel", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int which) {
+                        token.cancelled = true;
+                    }
+                })
+                .create();
+        dlDialog.show();
+
+        AppUpdater.downloadApk(this, info, token, new AppUpdater.DownloadCallback() {
+            @Override
+            public void onProgress(int percent, long downloadedBytes, long totalBytes) {
+                if (percent >= 0) {
+                    pb.setIndeterminate(false);
+                    pb.setProgress(percent);
+                    tvProg.setText(percent + "%  (" + (downloadedBytes / 1024) + " / " + (totalBytes / 1024) + " KB)");
+                } else {
+                    pb.setIndeterminate(true);
+                    tvProg.setText("Downloaded " + (downloadedBytes / 1024) + " KB...");
+                }
+            }
+
+            @Override
+            public void onComplete(java.io.File apkFile) {
+                try { dlDialog.dismiss(); } catch (Exception ignored) {}
+                if (!AppUpdater.canInstallPackages(MainActivity.this)) {
+                    pendingInstallAfterPerm = true;
+                    new AlertDialog.Builder(MainActivity.this, R.style.DarkDialogTheme)
+                            .setTitle("Allow Installing Update")
+                            .setMessage("Enable \"Allow from this source\" for DriveLite so it can install "
+                                    + info.latestTag + " directly.")
+                            .setPositiveButton("Open Settings", new DialogInterface.OnClickListener() {
+                                @Override
+                                public void onClick(DialogInterface d, int which) {
+                                    AppUpdater.openInstallPermissionSettings(MainActivity.this);
+                                }
+                            })
+                            .setNegativeButton("Cancel", new DialogInterface.OnClickListener() {
+                                @Override
+                                public void onClick(DialogInterface d, int which) {
+                                    pendingInstallAfterPerm = false;
+                                }
+                            })
+                            .show();
+                    return;
+                }
+                if (!AppUpdater.launchInstaller(MainActivity.this)) {
+                    Toast.makeText(MainActivity.this,
+                            "Could not open installer. Please install manually from GitHub.",
+                            Toast.LENGTH_LONG).show();
+                }
+            }
+
+            @Override
+            public void onError(String message) {
+                try { dlDialog.dismiss(); } catch (Exception ignored) {}
+                Toast.makeText(MainActivity.this, "Update failed: " + message, Toast.LENGTH_LONG).show();
+            }
+        });
     }
 
     private int dp(int v) {
