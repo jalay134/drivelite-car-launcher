@@ -42,6 +42,7 @@ public final class TripStore {
     private static final String KEY_BIXY_LAST_GREETING_MS = "bixy_last_greeting_ms";
     private static final String KEY_BIXY_MIC_ASKED = "bixy_mic_asked";
     private static final String KEY_HIDE_STATUS_BAR = "hide_status_bar";
+    private static final String KEY_TAP_TO_WAKE = "tap_to_wake_enabled";
     private static final String KEY_LAST_UPDATE_CHECK_MS = "last_update_check_ms";
     private static final String KEY_SKIPPED_UPDATE_VER = "skipped_update_version";
 
@@ -395,6 +396,14 @@ public final class TripStore {
 
     public void setHideStatusBar(boolean hide) {
         prefs.edit().putBoolean(KEY_HIDE_STATUS_BAR, hide).apply();
+    }
+
+    public boolean isTapToWakeEnabled() {
+        return prefs.getBoolean(KEY_TAP_TO_WAKE, true);
+    }
+
+    public void setTapToWakeEnabled(boolean enabled) {
+        prefs.edit().putBoolean(KEY_TAP_TO_WAKE, enabled).apply();
     }
 
     public long getLastUpdateCheckMs() {

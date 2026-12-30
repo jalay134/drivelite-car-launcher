@@ -26,6 +26,8 @@ adb shell pm grant "$PKG" android.permission.BLUETOOTH_CONNECT 2>/dev/null || tr
 adb shell pm grant "$PKG" android.permission.POST_NOTIFICATIONS 2>/dev/null || true
 adb shell appops set "$PKG" WRITE_SETTINGS allow 2>/dev/null || true
 adb shell appops set "$PKG" REQUEST_INSTALL_PACKAGES allow 2>/dev/null || true
+adb shell appops set "$PKG" SYSTEM_ALERT_WINDOW allow 2>/dev/null || true
+adb shell settings put secure double_tap_to_wake 1 2>/dev/null || true
 adb shell cmd notification allow_listener "$PKG/$PKG.BixyMediaListenerService" 2>/dev/null || \
   adb shell settings put secure enabled_notification_listeners "$PKG/$PKG.BixyMediaListenerService" 2>/dev/null || true
 

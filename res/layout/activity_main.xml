@@ -811,7 +811,7 @@
         android:layout_height="wrap_content"
         android:layout_gravity="top|center_horizontal"
         android:layout_marginTop="20dp"
-        android:text="Tap screen to wake · GPS keeps tracking"
+        android:text="Tap anywhere on screen to wake · GPS keeps tracking"
         android:textColor="#475569"
         android:textSize="12sp" />
 </FrameLayout>

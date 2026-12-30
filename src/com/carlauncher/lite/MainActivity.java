@@ -10,6 +10,7 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
+import android.graphics.Rect;
 import android.graphics.drawable.GradientDrawable;
 import android.location.LocationManager;
 import android.net.ConnectivityManager;
@@ -26,6 +27,7 @@ import android.speech.RecognizerIntent;
 import android.text.format.DateFormat;
 import android.view.KeyEvent;
 import android.view.LayoutInflater;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
@@ -250,6 +252,7 @@ public class MainActivity extends Activity {
         } else if (ACTION_CLOCK_ON.equals(action)) {
             enterClockMode();
         } else if (ACTION_CLOCK_OFF.equals(action)) {
+            TapWakeOverlay.hideAndWake(this);
             exitClockMode();
         } else if (ACTION_OPEN_APPS.equals(action)) {
             openAppsDrawer();
@@ -325,14 +328,40 @@ public class MainActivity extends Activity {
         // Otherwise intentional no-op on HOME launcher
     }
 
+    private final Rect tmpTouchRect = new Rect();
+
+    private boolean isPointInsideView(View v, float rawX, float rawY) {
+        if (v == null || v.getVisibility() != View.VISIBLE) return false;
+        if (!v.getGlobalVisibleRect(tmpTouchRect)) return false;
+        return tmpTouchRect.contains(Math.round(rawX), Math.round(rawY));
+    }
+
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent ev) {
+        // Instant zero-delay wake on single tap anywhere on the screen while in Clock Mode
+        if (clockModeActive && ev != null && ev.getActionMasked() == MotionEvent.ACTION_DOWN) {
+            float x = ev.getRawX();
+            float y = ev.getRawY();
+            if (!isPointInsideView(btnNightStatsToggle, x, y)
+                    && !isPointInsideView(btnNightDimToggle, x, y)) {
+                exitClockMode();
+                TapWakeOverlay.pulseWakeScreen(this, true);
+                return true;
+            }
+        }
+        return super.dispatchTouchEvent(ev);
+    }
+
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
         int code = event.getKeyCode();
-        // Wake Clock Mode cleanly on hardware Power / Wakeup / Home / Back buttons
+        // Wake Clock Mode cleanly on hardware Power / Wakeup / Home / Back / Volume buttons
         if (clockModeActive && event.getAction() == KeyEvent.ACTION_DOWN) {
             if (code == KeyEvent.KEYCODE_POWER || code == KeyEvent.KEYCODE_WAKEUP
-                    || code == KeyEvent.KEYCODE_HOME || code == KeyEvent.KEYCODE_BACK) {
+                    || code == KeyEvent.KEYCODE_HOME || code == KeyEvent.KEYCODE_BACK
+                    || code == KeyEvent.KEYCODE_VOLUME_UP || code == KeyEvent.KEYCODE_VOLUME_DOWN) {
                 exitClockMode();
+                TapWakeOverlay.pulseWakeScreen(this, true);
                 if (code == KeyEvent.KEYCODE_BACK) return true;
             }
         }
@@ -1518,11 +1547,17 @@ public class MainActivity extends Activity {
         int autoMin = store.getAutoTripMinutes();
         String autoTxt = autoMin == 0 ? "Off (manual only)" : autoMin + " min idle";
         boolean hideBar = store.isHideStatusBar();
+        boolean tapWake = store.isTapToWakeEnabled();
+        boolean overlayOk = TapWakeOverlay.canDrawOverlays(this);
+        String tapWakeTxt = !tapWake ? "OFF"
+                : (overlayOk ? "ON (Any App + Power)" : "ON (Grant Overlay for AA/Power)");
 
         String[] items = {
+                "Check for Updates (v" + AppUpdater.getCurrentVersion(this) + ")",
                 "Bixy Voice Assistant: " + (store.isBixyEnabled() ? "ON" : "OFF"),
                 "All Apps Drawer",
                 "Screen Off (Show Clock)",
+                "1-Tap Screen Wake: " + tapWakeTxt,
                 "Top System Bar: " + (hideBar ? "Hidden" : "Visible (Recommended)"),
                 "Units: " + (mph ? "mph / miles" : "km/h / km"),
                 "Auto New Trip: " + autoTxt,
@@ -1538,28 +1573,70 @@ public class MainActivity extends Activity {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
                         switch (which) {
-                            case 0: showBixyDialog(); break;
-                            case 1: openAppsDrawer(); break;
-                            case 2: enterClockMode(); break;
-                            case 3:
+                            case 0: checkForUpdates(true); break;
+                            case 1: showBixyDialog(); break;
+                            case 2: openAppsDrawer(); break;
+                            case 3: enterClockMode(); break;
+                            case 4: toggleTapToWake(); break;
+                            case 5:
                                 store.setHideStatusBar(!store.isHideStatusBar());
                                 applySystemBarMode();
                                 break;
-                            case 4:
+                            case 6:
                                 store.setUseMph(!store.isUseMph());
                                 refreshGpsUI();
                                 refreshOdometerUI();
                                 break;
-                            case 5: showAutoTripPicker(); break;
-                            case 6: showSwcDialog(); break;
-                            case 7: openHomeChooser(); break;
-                            case 8: confirmResetDay(); break;
-                            case 9: AppLauncher.launchTile(MainActivity.this, AppLauncher.TILE_SETTINGS); break;
+                            case 7: showAutoTripPicker(); break;
+                            case 8: showSwcDialog(); break;
+                            case 9: openHomeChooser(); break;
+                            case 10: confirmResetDay(); break;
+                            case 11: AppLauncher.launchTile(MainActivity.this, AppLauncher.TILE_SETTINGS); break;
                         }
                     }
                 })
                 .setNegativeButton("Close", null)
                 .show();
+    }
+
+    private void toggleTapToWake() {
+        final TripStore store = TripStore.get(this);
+        boolean next = !store.isTapToWakeEnabled();
+        if (!next) {
+            store.setTapToWakeEnabled(false);
+            TapWakeOverlay.hideSilently(this);
+            Toast.makeText(this, "1-Tap Screen Wake turned OFF", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        store.setTapToWakeEnabled(true);
+        if (Build.VERSION.SDK_INT >= 23 && !TapWakeOverlay.canDrawOverlays(this)) {
+            new AlertDialog.Builder(this, R.style.DarkDialogTheme)
+                    .setTitle("Enable 1-Tap Wake Over All Apps")
+                    .setMessage("1-Tap Wake already works inside DriveLite Clock Mode.\n\n"
+                            + "To wake with a single tap after pressing Power or while using Android Auto/Maps, "
+                            + "allow \"Display over other apps\" for DriveLite.\n\n"
+                            + "Tip: Press Power once for dark 1-Tap Wake standby. Press Power again to really sleep.")
+                    .setPositiveButton("Allow Overlay", new DialogInterface.OnClickListener() {
+                        @Override
+                        public void onClick(DialogInterface dialog, int which) {
+                            try {
+                                Intent i = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                        Uri.parse("package:" + getPackageName()));
+                                startActivity(i);
+                            } catch (Exception e) {
+                                Toast.makeText(MainActivity.this,
+                                        "Open Settings -> Apps -> DriveLite -> Display over other apps",
+                                        Toast.LENGTH_LONG).show();
+                            }
+                        }
+                    })
+                    .setNegativeButton("Later", null)
+                    .show();
+        } else {
+            Toast.makeText(this,
+                    "1-Tap Screen Wake ON · Single tap wakes screen (press Power twice to sleep)",
+                    Toast.LENGTH_LONG).show();
+        }
     }
 
     private void showAutoTripPicker() {

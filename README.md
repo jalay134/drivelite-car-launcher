@@ -22,9 +22,10 @@ An ultra-lightweight (~105 KB), zero-dependency Android home screen launcher bui
   - Works with **Android Auto** & local media players (`skip track`, `previous track`, `10 seconds forward`, `reverse 10 seconds`, `pause`, `play`)
   - Stereo commands: Wi-Fi, Bluetooth, Brightness, Volume, Clock Mode, Wake Up, Trip/Speed readouts, `open <any app>`
   - Toggleable **ON/OFF**, **System Mic** fallback button, and first-launch microphone prompt
-- **Night / Screen-Off Clock Mode**
+- **Night / Screen-Off Clock Mode & 1-Tap Screen Wake**
   - Pitch-black `#000000` dimmed clock (`DIM: ULTRA` / `DIM: LOW`) with burn-in pixel shift and optional whisper-dim trip stats
-  - Single tap or side button (`Power`/`Home`/`Back`) wakes immediately
+  - **Instant 1-Tap Wake (`ACTION_DOWN`)** anywhere on the screen — no need to reach for Power or Volume buttons while driving
+  - Optional system-wide **1-Tap Wake Standby** (default ON when overlay permission is granted): pressing Power or screen timeout drops into a pitch-black min-brightness overlay so a single tap wakes back into **Android Auto / Maps / Music / DriveLite** (press Power a second time to truly sleep; respects shutdown / `ACC_OFF`)
 - **Wi-Fi Auto-Update with Changelog (Built-in GitHub OTA)**
   - When connected to Wi-Fi, automatically checks `jalay134/drivelite-car-launcher` releases (every 30 min or manually from `⚙ → Check for Updates`)
   - Shows a dark **Update Available** popup with full release changelog, **Update Now** progress bar, **Later**, and **Skip**

@@ -207,21 +207,8 @@ public final class BixyCommandHandler {
         return new Result(false, null, false);
     }
 
-    @SuppressWarnings("deprecation")
     private static void wakeScreen(Context context) {
-        try {
-            android.os.PowerManager pm = (android.os.PowerManager) context.getSystemService(Context.POWER_SERVICE);
-            if (pm != null) {
-                android.os.PowerManager.WakeLock wl = pm.newWakeLock(
-                        android.os.PowerManager.SCREEN_BRIGHT_WAKE_LOCK
-                                | android.os.PowerManager.ACQUIRE_CAUSES_WAKEUP
-                                | android.os.PowerManager.ON_AFTER_RELEASE,
-                        "drivelite:bixy_wake"
-                );
-                wl.acquire(3000L);
-            }
-        } catch (Exception ignored) {
-        }
+        TapWakeOverlay.hideAndWake(context);
     }
 
     @SuppressWarnings("deprecation")

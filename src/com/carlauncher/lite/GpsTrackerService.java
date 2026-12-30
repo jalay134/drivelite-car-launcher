@@ -62,9 +62,37 @@ public class GpsTrackerService extends Service implements LocationListener {
     private long lastFixWallMs = 0L;
     private long lastNotifUpdateMs = 0L;
     private boolean screenReceiverRegistered = false;
+    private volatile boolean shuttingDown = false;
+    private volatile boolean allowRealSleepOnce = false;
 
     private final float[] distResult = new float[1];
     private final Handler watchdogHandler = new Handler(Looper.getMainLooper());
+
+    private final Runnable showTapWakeRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (shuttingDown || allowRealSleepOnce) {
+                allowRealSleepOnce = false;
+                return;
+            }
+            TripStore store = TripStore.get(GpsTrackerService.this);
+            if (!store.isTapToWakeEnabled()) return;
+
+            if (TapWakeOverlay.canDrawOverlays(GpsTrackerService.this)) {
+                TapWakeOverlay.show(GpsTrackerService.this);
+            } else {
+                // Fallback when overlay permission isn't granted yet: wake into DriveLite's Night Clock
+                TapWakeOverlay.pulseWakeScreen(GpsTrackerService.this, false);
+                try {
+                    Intent i = new Intent(GpsTrackerService.this, MainActivity.class);
+                    i.setAction(MainActivity.ACTION_CLOCK_ON);
+                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                    startActivity(i);
+                } catch (Exception ignored) {
+                }
+            }
+        }
+    };
 
     private final Runnable watchdogRunnable = new Runnable() {
         @Override
@@ -90,7 +118,40 @@ public class GpsTrackerService extends Service implements LocationListener {
         public void onReceive(Context context, Intent intent) {
             if (intent == null) return;
             String action = intent.getAction();
-            if (Intent.ACTION_SCREEN_OFF.equals(action) || Intent.ACTION_SCREEN_ON.equals(action)) {
+            if (Intent.ACTION_SHUTDOWN.equals(action)
+                    || "com.xyauto.broadcast.ACC_OFF".equals(action)
+                    || "com.syu.ms.ACC_OFF".equals(action)
+                    || "com.qf.action.ACC_OFF".equals(action)
+                    || "android.intent.action.QUICKBOOT_POWEROFF".equals(action)) {
+                shuttingDown = true;
+                watchdogHandler.removeCallbacks(showTapWakeRunnable);
+                TapWakeOverlay.hideSilently(context);
+                return;
+            }
+            if (Intent.ACTION_SCREEN_OFF.equals(action)) {
+                ensureWakeLock();
+                startGpsUpdates();
+                broadcastUpdate();
+
+                if (shuttingDown || !TripStore.get(context).isTapToWakeEnabled()) {
+                    return;
+                }
+                long now = System.currentTimeMillis();
+                // Pressing Power again while already in 1-Tap Wake standby allows real deep sleep
+                if (TapWakeOverlay.canBypassToRealSleep(now)) {
+                    allowRealSleepOnce = true;
+                    watchdogHandler.removeCallbacks(showTapWakeRunnable);
+                    TapWakeOverlay.hideSilently(context);
+                    return;
+                }
+                // Enter pitch-black 1-Tap Wake standby so a single screen tap wakes while driving
+                if (!TapWakeOverlay.isShowing()) {
+                    watchdogHandler.removeCallbacks(showTapWakeRunnable);
+                    watchdogHandler.postDelayed(showTapWakeRunnable, 220L);
+                }
+            } else if (Intent.ACTION_SCREEN_ON.equals(action)) {
+                shuttingDown = false;
+                allowRealSleepOnce = false;
                 ensureWakeLock();
                 startGpsUpdates();
                 broadcastUpdate();
@@ -188,9 +249,14 @@ public class GpsTrackerService extends Service implements LocationListener {
         IntentFilter filter = new IntentFilter();
         filter.addAction(Intent.ACTION_SCREEN_OFF);
         filter.addAction(Intent.ACTION_SCREEN_ON);
+        filter.addAction(Intent.ACTION_SHUTDOWN);
+        filter.addAction("android.intent.action.QUICKBOOT_POWEROFF");
+        filter.addAction("com.xyauto.broadcast.ACC_OFF");
+        filter.addAction("com.syu.ms.ACC_OFF");
+        filter.addAction("com.qf.action.ACC_OFF");
         try {
             if (Build.VERSION.SDK_INT >= 33) {
-                registerReceiver(screenReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+                registerReceiver(screenReceiver, filter, Context.RECEIVER_EXPORTED);
             } else {
                 registerReceiver(screenReceiver, filter);
             }
@@ -440,6 +506,8 @@ public class GpsTrackerService extends Service implements LocationListener {
     public void onDestroy() {
         super.onDestroy();
         watchdogHandler.removeCallbacks(watchdogRunnable);
+        watchdogHandler.removeCallbacks(showTapWakeRunnable);
+        TapWakeOverlay.hideSilently(this);
         unregisterScreenReceiver();
         if (locationManager != null) {
             try {
