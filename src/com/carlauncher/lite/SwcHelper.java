@@ -29,14 +29,13 @@ public final class SwcHelper {
     public static final String ACT_NEW_TRIP = "new_trip";
     public static final String ACT_VOICE = "voice";
     public static final String ACT_CLOCK_MODE = "clock_mode";
-    public static final String ACT_BIXY_LISTEN = "bixy_listen";
 
     public static final String[] ACTION_IDS = {
             ACT_VOL_UP, ACT_VOL_DOWN, ACT_VOL_MUTE,
             ACT_PLAY_PAUSE, ACT_NEXT, ACT_PREV,
             ACT_HOME, ACT_OPEN_AA, ACT_OPEN_MAPS,
             ACT_OPEN_MUSIC, ACT_OPEN_BT, ACT_OPEN_SETTINGS,
-            ACT_NEW_TRIP, ACT_VOICE, ACT_CLOCK_MODE, ACT_BIXY_LISTEN
+            ACT_NEW_TRIP, ACT_VOICE, ACT_CLOCK_MODE
     };
 
     public static final String[] ACTION_LABELS = {
@@ -44,7 +43,7 @@ public final class SwcHelper {
             "Play / Pause", "Next Track", "Previous Track",
             "Go Home (DriveLite)", "Open Android Auto", "Open Maps",
             "Open Music", "Open Bluetooth", "Open Settings",
-            "Start New Trip", "Voice Assistant (System)", "Screen Off (Show Clock)", "Ask Bixy (Listen Now)"
+            "Start New Trip", "Voice Assistant (System)", "Screen Off (Show Clock)"
     };
 
     public interface KeyCaptureListener {
@@ -152,13 +151,13 @@ public final class SwcHelper {
                 sendMediaKey(context, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE);
                 break;
             case ACT_NEXT:
-                BixyMediaListenerService.nextTrack(context);
+                sendMediaKey(context, KeyEvent.KEYCODE_MEDIA_NEXT);
                 break;
             case ACT_PREV:
-                BixyMediaListenerService.previousTrack(context);
+                sendMediaKey(context, KeyEvent.KEYCODE_MEDIA_PREVIOUS);
                 break;
             case ACT_STOP:
-                BixyMediaListenerService.stop(context);
+                sendMediaKey(context, KeyEvent.KEYCODE_MEDIA_STOP);
                 break;
             case ACT_HOME: {
                 Intent home = new Intent(context, MainActivity.class);
@@ -215,22 +214,6 @@ public final class SwcHelper {
                 toggle.setAction(MainActivity.ACTION_TOGGLE_CLOCK);
                 toggle.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
                 context.startActivity(toggle);
-                break;
-            }
-            case ACT_BIXY_LISTEN: {
-                try {
-                    boolean hasMic = Build.VERSION.SDK_INT < 23
-                            || context.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
-                            == android.content.pm.PackageManager.PERMISSION_GRANTED;
-                    Intent listen = new Intent(context, BixyService.class);
-                    listen.setAction(BixyService.ACTION_LISTEN_NOW);
-                    if (Build.VERSION.SDK_INT >= 26 && hasMic && TripStore.get(context).isBixyEnabled()) {
-                        context.startForegroundService(listen);
-                    } else {
-                        context.startService(listen);
-                    }
-                } catch (Exception ignored) {
-                }
                 break;
             }
         }

@@ -24,7 +24,6 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
-import android.speech.RecognizerIntent;
 import android.text.InputType;
 import android.text.format.DateFormat;
 import android.util.TypedValue;
@@ -62,7 +61,6 @@ import java.util.Locale;
  * Features:
  * - 60fps cached GPS speed gauge, Today total, Trip distance, Avg speed, Trip Log
  * - 5 essential home tiles + instant cached All Apps drawer (long-press to pin)
- * - Siri/Google-Assistant-style animated BIXY voice overlay + live transcript + System Mic fallback
  * - Night / Screen-Off Clock Mode (single tap or side button wakes immediately)
  * - Keeps WorldTech top/side buttons working by default + SWC tester/remapper
  * - Permission-gated foreground services (Android 6–14 crash-safe) + built-in crash log popup
@@ -76,14 +74,11 @@ public class MainActivity extends Activity {
     public static final String EXTRA_BRIGHTNESS = "brightness";
 
     private static final int REQ_PERMISSIONS = 2001;
-    private static final int REQ_VOICE_FALLBACK = 2002;
 
     private TextView tvClock;
     private TextView tvDate;
     private TextView tvGpsStatus;
     private View dotGps;
-    private View dotBixy;
-    private TextView tvBixyStatus;
     private SpeedGaugeView speedGauge;
 
     private TextView tvTodayDist;
@@ -135,22 +130,12 @@ public class MainActivity extends Activity {
     private AppGridAdapter appAdapter;
     private final List<AppLauncher.AppEntry> drawerApps = new ArrayList<>();
 
-    // Siri-style Animated Bixy Voice Overlay views
-    private View overlayBixy;
-    private View dotBixyOverlay;
-    private TextView tvBixyOverlayState;
-    private TextView tvBixyOverlayHeard;
-    private TextView tvBixyOverlayReply;
-    private BixyWaveView bixyWave;
-    private boolean bixyOverlayActive = false;
 
     // Cached objects to eliminate GC churn on low-RAM car stereos
     private final SimpleDateFormat cachedDateFmt = new SimpleDateFormat("EEE, d MMM", Locale.getDefault());
     private SimpleDateFormat cachedTimeFmt;
     private boolean cachedIs24h = false;
     private GradientDrawable gpsDotDrawable;
-    private GradientDrawable bixyDotDrawable;
-    private GradientDrawable bixyOverlayDotDrawable;
     private String lastTripSummaryText = "";
 
     // Wi-Fi GitHub OTA update state
@@ -188,16 +173,6 @@ public class MainActivity extends Activity {
         }
     };
 
-    private final Runnable autoHideBixyRunnable = new Runnable() {
-        @Override
-        public void run() {
-            if (bixyOverlayActive
-                    && !BixyService.STATE_ACTIVE.equals(BixyService.latestState)
-                    && !BixyService.STATE_SPEAKING.equals(BixyService.latestState)) {
-                hideBixyOverlay();
-            }
-        }
-    };
 
     private final BroadcastReceiver gpsReceiver = new BroadcastReceiver() {
         @Override
@@ -210,9 +185,6 @@ public class MainActivity extends Activity {
                 lastGpsLocked = intent.getBooleanExtra(GpsTrackerService.EXTRA_GPS_LOCKED, false);
                 refreshGpsUI();
                 refreshOdometerUI();
-            } else if (BixyService.ACTION_STATUS.equals(action)) {
-                refreshBixyUI();
-                handleBixyOverlayBroadcast(intent);
             } else if (CloudSyncManager.ACTION_SYNC_PROGRESS.equals(action)) {
                 refreshSyncStatusBar();
                 refreshOdometerUI();
@@ -235,7 +207,6 @@ public class MainActivity extends Activity {
         refreshTileSubtitles();
         refreshGpsUI();
         refreshOdometerUI();
-        refreshBixyUI();
         preloadAppsIntoDrawer();
         ensurePermissionsAndStartService();
         handleToggleIntent(getIntent());
@@ -299,7 +270,6 @@ public class MainActivity extends Activity {
         refreshTileSubtitles();
         refreshGpsUI();
         refreshOdometerUI();
-        refreshBixyUI();
         if (hasLocationPermission()) {
             startTrackerService(null);
         }
@@ -324,8 +294,6 @@ public class MainActivity extends Activity {
         super.onPause();
         handler.removeCallbacks(clockRunnable);
         handler.removeCallbacks(hideHintRunnable);
-        handler.removeCallbacks(autoHideBixyRunnable);
-        if (bixyWave != null) bixyWave.setMode(0);
         unregisterGpsReceiver();
         unregisterWifiUpdateCallback();
     }
@@ -340,9 +308,7 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
-        if (bixyOverlayActive) {
-            hideBixyOverlay();
-        } else if (overlayApps != null && overlayApps.getVisibility() == View.VISIBLE) {
+        if (overlayApps != null && overlayApps.getVisibility() == View.VISIBLE) {
             closeAppsDrawer();
         } else if (clockModeActive) {
             exitClockMode();
@@ -422,8 +388,6 @@ public class MainActivity extends Activity {
         tvDate = findViewById(R.id.tv_date);
         tvGpsStatus = findViewById(R.id.tv_gps_status);
         dotGps = findViewById(R.id.dot_gps);
-        dotBixy = findViewById(R.id.dot_bixy);
-        tvBixyStatus = findViewById(R.id.tv_bixy_status);
         speedGauge = findViewById(R.id.speed_gauge);
 
         tvTodayDist = findViewById(R.id.tv_today_dist);
@@ -469,19 +433,9 @@ public class MainActivity extends Activity {
         appAdapter = new AppGridAdapter();
         gridApps.setAdapter(appAdapter);
 
-        overlayBixy = findViewById(R.id.overlay_bixy);
-        dotBixyOverlay = findViewById(R.id.dot_bixy_overlay);
-        tvBixyOverlayState = findViewById(R.id.tv_bixy_overlay_state);
-        tvBixyOverlayHeard = findViewById(R.id.tv_bixy_overlay_heard);
-        tvBixyOverlayReply = findViewById(R.id.tv_bixy_overlay_reply);
-        bixyWave = findViewById(R.id.bixy_wave);
 
         gpsDotDrawable = makeDotDrawable(Color.parseColor("#F59E0B"));
-        bixyDotDrawable = makeDotDrawable(Color.parseColor("#00D4AA"));
-        bixyOverlayDotDrawable = makeDotDrawable(Color.parseColor("#00D4AA"));
         dotGps.setBackground(gpsDotDrawable);
-        dotBixy.setBackground(bixyDotDrawable);
-        dotBixyOverlay.setBackground(bixyOverlayDotDrawable);
     }
 
     private GradientDrawable makeDotDrawable(int color) {
@@ -523,22 +477,6 @@ public class MainActivity extends Activity {
                 } else {
                     showTripLogDialog();
                 }
-            }
-        });
-
-        // Tap BIXY = Siri-style live voice overlay immediately! Long-press = Settings/ON-OFF dialog
-        View pillBixy = findViewById(R.id.pill_bixy);
-        pillBixy.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                triggerBixyOverlayAndListen();
-            }
-        });
-        pillBixy.setOnLongClickListener(new View.OnLongClickListener() {
-            @Override
-            public boolean onLongClick(View v) {
-                showBixyDialog();
-                return true;
             }
         });
 
@@ -610,38 +548,6 @@ public class MainActivity extends Activity {
             }
         });
 
-        // Bixy Animated Overlay controls
-        overlayBixy.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                hideBixyOverlay();
-            }
-        });
-        findViewById(R.id.btn_bixy_overlay_close).setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                hideBixyOverlay();
-            }
-        });
-        findViewById(R.id.btn_bixy_overlay_settings).setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                hideBixyOverlay();
-                showBixyDialog();
-            }
-        });
-        findViewById(R.id.btn_bixy_retry).setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                triggerBixyOverlayAndListen();
-            }
-        });
-        findViewById(R.id.btn_bixy_sys_mic).setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                launchSystemVoicePopup();
-            }
-        });
 
         // Night Clock controls
         overlayClock.setOnClickListener(new View.OnClickListener() {
@@ -824,156 +730,6 @@ public class MainActivity extends Activity {
         TextView label;
     }
 
-    // --- Siri-style Animated BIXY Voice Overlay ---
-
-    private void triggerBixyOverlayAndListen() {
-        TripStore store = TripStore.get(this);
-        if (!store.isBixyEnabled()) {
-            store.setBixyEnabled(true);
-        }
-        if (!hasMicPermission()) {
-            showBixyOverlay("MIC PERMISSION NEEDED", "Tap Listen Again after granting microphone", "", 3);
-            requestAllRuntimePermissions();
-            return;
-        }
-        showBixyOverlay(
-                "BIXY · LISTENING...",
-                "Listening — say your command",
-                "Try: \"skip track\", \"10 seconds forward\", \"turn on Wi-Fi\", \"open YouTube\"",
-                1
-        );
-        startBixyService(BixyService.ACTION_LISTEN_NOW);
-    }
-
-    private void showBixyOverlay(String stateLabel, String heardText, String replyText, int waveMode) {
-        handler.removeCallbacks(autoHideBixyRunnable);
-        bixyOverlayActive = true;
-        overlayBixy.setVisibility(View.VISIBLE);
-        tvBixyOverlayState.setText(stateLabel);
-        tvBixyOverlayHeard.setText(heardText);
-        tvBixyOverlayReply.setText(replyText);
-        if (waveMode == 3) {
-            bixyOverlayDotDrawable.setColor(Color.parseColor("#EF4444"));
-            tvBixyOverlayState.setTextColor(Color.parseColor("#FCA5A5"));
-            tvBixyOverlayReply.setTextColor(Color.parseColor("#FCA5A5"));
-        } else if (waveMode == 2) {
-            bixyOverlayDotDrawable.setColor(Color.parseColor("#F59E0B"));
-            tvBixyOverlayState.setTextColor(Color.parseColor("#FCD34D"));
-            tvBixyOverlayReply.setTextColor(Color.parseColor("#00D4AA"));
-        } else {
-            bixyOverlayDotDrawable.setColor(Color.parseColor("#00D4AA"));
-            tvBixyOverlayState.setTextColor(Color.parseColor("#00D4AA"));
-            tvBixyOverlayReply.setTextColor(Color.parseColor("#00D4AA"));
-        }
-        bixyWave.setMode(waveMode);
-    }
-
-    private void hideBixyOverlay() {
-        handler.removeCallbacks(autoHideBixyRunnable);
-        bixyOverlayActive = false;
-        bixyWave.setMode(0);
-        overlayBixy.setVisibility(View.GONE);
-    }
-
-    private void handleBixyOverlayBroadcast(Intent intent) {
-        String state = intent.getStringExtra(BixyService.EXTRA_STATE);
-        String partial = intent.getStringExtra(BixyService.EXTRA_PARTIAL);
-        String heard = intent.getStringExtra(BixyService.EXTRA_LAST_HEARD);
-        String reply = intent.getStringExtra(BixyService.EXTRA_LAST_REPLY);
-        String err = intent.getStringExtra(BixyService.EXTRA_ERROR);
-        float rms = intent.getFloatExtra(BixyService.EXTRA_RMS, 0f);
-
-        // Auto-pop overlay if user said "Bixy" hands-free!
-        if (BixyService.STATE_ACTIVE.equals(state) && !bixyOverlayActive) {
-            showBixyOverlay("BIXY · LISTENING...",
-                    (partial != null && !partial.isEmpty()) ? "\"" + partial + "\"" : "Listening — say your command",
-                    "", 1);
-        }
-        if (!bixyOverlayActive) return;
-
-        if (BixyService.STATE_ACTIVE.equals(state)) {
-            handler.removeCallbacks(autoHideBixyRunnable);
-            bixyWave.setMode(1);
-            bixyWave.setRmsDb(rms);
-            bixyOverlayDotDrawable.setColor(Color.parseColor("#00D4AA"));
-            tvBixyOverlayState.setText("BIXY · LISTENING...");
-            tvBixyOverlayState.setTextColor(Color.parseColor("#00D4AA"));
-            if (partial != null && !partial.isEmpty()) {
-                tvBixyOverlayHeard.setText("\"" + partial + "\"");
-            } else if (heard != null && !heard.isEmpty()) {
-                tvBixyOverlayHeard.setText("\"" + heard + "\"");
-            }
-            if (err != null && !err.isEmpty()) {
-                tvBixyOverlayReply.setText(err);
-                tvBixyOverlayReply.setTextColor(Color.parseColor("#FCD34D"));
-            } else if (reply != null && !reply.isEmpty()) {
-                tvBixyOverlayReply.setText(reply);
-                tvBixyOverlayReply.setTextColor(Color.parseColor("#8C9BB0"));
-            }
-        } else if (BixyService.STATE_SPEAKING.equals(state)) {
-            bixyWave.setMode(2);
-            bixyOverlayDotDrawable.setColor(Color.parseColor("#F59E0B"));
-            tvBixyOverlayState.setText("BIXY · DONE");
-            tvBixyOverlayState.setTextColor(Color.parseColor("#FCD34D"));
-            if (heard != null && !heard.isEmpty()) {
-                tvBixyOverlayHeard.setText("\"" + heard + "\"");
-            }
-            if (reply != null && !reply.isEmpty()) {
-                tvBixyOverlayReply.setText("✓ " + reply);
-                tvBixyOverlayReply.setTextColor(Color.parseColor("#00D4AA"));
-            }
-            handler.removeCallbacks(autoHideBixyRunnable);
-            handler.postDelayed(autoHideBixyRunnable, 2_800L);
-        } else if (err != null && !err.isEmpty()) {
-            bixyWave.setMode(3);
-            bixyOverlayDotDrawable.setColor(Color.parseColor("#EF4444"));
-            tvBixyOverlayState.setText("BIXY · CHECK MIC");
-            tvBixyOverlayState.setTextColor(Color.parseColor("#FCA5A5"));
-            tvBixyOverlayReply.setText(err);
-            tvBixyOverlayReply.setTextColor(Color.parseColor("#FCA5A5"));
-        } else if (BixyService.STATE_STANDBY.equals(state)) {
-            if (reply != null && !reply.isEmpty()) {
-                tvBixyOverlayReply.setText(reply);
-                handler.removeCallbacks(autoHideBixyRunnable);
-                handler.postDelayed(autoHideBixyRunnable, 2_400L);
-            }
-        }
-    }
-
-    /**
-     * Fallback Android voice recognition dialog — works on WorldTech/Chinese stereos
-     * even when continuous background SpeechRecognizer fails.
-     */
-    private void launchSystemVoicePopup() {
-        try {
-            Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
-            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
-            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN");
-            intent.putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak command for Bixy");
-            startActivityForResult(intent, REQ_VOICE_FALLBACK);
-        } catch (Exception e) {
-            Toast.makeText(this, "No voice recognition app found on this stereo.", Toast.LENGTH_LONG).show();
-        }
-    }
-
-    @Override
-    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
-        super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode == REQ_VOICE_FALLBACK && resultCode == RESULT_OK && data != null) {
-            ArrayList<String> res = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
-            if (res != null && !res.isEmpty()) {
-                String spoken = res.get(0);
-                showBixyOverlay("BIXY · RUNNING...", "\"" + spoken + "\"", "Executing...", 2);
-                Intent exec = new Intent(this, BixyService.class);
-                exec.setAction(BixyService.ACTION_EXEC_TEXT);
-                exec.putExtra(BixyService.EXTRA_TEXT, spoken);
-                try {
-                    startService(exec);
-                } catch (Exception ignored) {
-                }
-            }
-        }
-    }
 
     // --- Night / Screen-Off Clock Mode ---
 
@@ -1059,33 +815,6 @@ public class MainActivity extends Activity {
         subSettings.setText(AppLauncher.getTileSubtitle(this, AppLauncher.TILE_SETTINGS));
     }
 
-    private void refreshBixyUI() {
-        if (dotBixy == null || tvBixyStatus == null) return;
-        boolean enabled = TripStore.get(this).isBixyEnabled();
-        String state = BixyService.latestState;
-
-        if (!enabled || BixyService.STATE_OFF.equals(state)) {
-            bixyDotDrawable.setColor(Color.parseColor("#64748B"));
-            tvBixyStatus.setText("BIXY OFF");
-            tvBixyStatus.setTextColor(Color.parseColor("#8C9BB0"));
-        } else if (!hasMicPermission() || BixyService.STATE_NO_MIC.equals(state)) {
-            bixyDotDrawable.setColor(Color.parseColor("#EF4444"));
-            tvBixyStatus.setText("BIXY MIC");
-            tvBixyStatus.setTextColor(Color.parseColor("#FCA5A5"));
-        } else if (BixyService.STATE_ACTIVE.equals(state) || BixyService.STATE_SPEAKING.equals(state)) {
-            bixyDotDrawable.setColor(Color.parseColor("#F59E0B"));
-            tvBixyStatus.setText(BixyService.STATE_SPEAKING.equals(state) ? "BIXY..." : "LISTENING");
-            tvBixyStatus.setTextColor(Color.parseColor("#FCD34D"));
-        } else if (BixyService.STATE_NO_ENGINE.equals(state)) {
-            bixyDotDrawable.setColor(Color.parseColor("#F59E0B"));
-            tvBixyStatus.setText("BIXY");
-            tvBixyStatus.setTextColor(Color.parseColor("#FCD34D"));
-        } else {
-            bixyDotDrawable.setColor(Color.parseColor("#00D4AA"));
-            tvBixyStatus.setText("BIXY");
-            tvBixyStatus.setTextColor(Color.parseColor("#F4F7FB"));
-        }
-    }
 
     private void refreshGpsUI() {
         TripStore store = TripStore.get(this);
@@ -1851,140 +1580,6 @@ public class MainActivity extends Activity {
                 .show();
     }
 
-    private void toggleBixyEnabled() {
-        TripStore store = TripStore.get(this);
-        boolean next = !store.isBixyEnabled();
-        store.setBixyEnabled(next);
-        if (next) {
-            if (!hasMicPermission()) {
-                requestAllRuntimePermissions();
-            }
-            startBixyService(BixyService.ACTION_START);
-            Toast.makeText(this, "Bixy turned ON (always listening)", Toast.LENGTH_SHORT).show();
-        } else {
-            startBixyService(BixyService.ACTION_STOP);
-            Toast.makeText(this, "Bixy turned OFF", Toast.LENGTH_SHORT).show();
-        }
-        refreshBixyUI();
-    }
-
-    private void showBixyDialog() {
-        final TripStore store = TripStore.get(this);
-        boolean on = store.isBixyEnabled();
-        boolean greetOn = store.isBixyGreetingEnabled();
-        boolean repliesOn = store.isBixyVoiceRepliesEnabled();
-        boolean micOk = hasMicPermission();
-        boolean mediaOk = BixyMediaListenerService.isAccessEnabled(this);
-        boolean writeOk = Build.VERSION.SDK_INT < 23 || Settings.System.canWrite(this);
-
-        String heard = BixyService.latestHeard.isEmpty() ? "—" : "\"" + BixyService.latestHeard + "\"";
-        String reply = BixyService.latestReply.isEmpty() ? "—" : BixyService.latestReply;
-
-        String[] items = {
-                "Bixy Always-On Assistant: " + (on ? "ON" : "OFF"),
-                "Startup Welcome Chime: " + (greetOn ? "ON" : "OFF"),
-                "Spoken Voice Replies: " + (repliesOn ? "ON" : "OFF"),
-                "Ask Bixy Now (Animated Wave)",
-                "Use System Mic Popup (Compatibility)",
-                "Replay Welcome Greeting",
-                "Microphone Permission: " + (micOk ? "Granted ✓" : "TAP TO GRANT"),
-                "Android Auto Media Access: " + (mediaOk ? "Enabled ✓" : "TAP TO ENABLE (+10s / skip)"),
-                "System Brightness Control: " + (writeOk ? "Enabled ✓" : "TAP TO ALLOW"),
-                "View Voice Commands List"
-        };
-
-        new AlertDialog.Builder(this, R.style.DarkDialogTheme)
-                .setTitle("Bixy · Last: " + heard)
-                .setItems(items, new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface dialog, int which) {
-                        switch (which) {
-                            case 0:
-                                toggleBixyEnabled();
-                                break;
-                            case 1:
-                                store.setBixyGreetingEnabled(!store.isBixyGreetingEnabled());
-                                Toast.makeText(MainActivity.this,
-                                        store.isBixyGreetingEnabled() ? "Startup greeting ON" : "Startup greeting OFF",
-                                        Toast.LENGTH_SHORT).show();
-                                break;
-                            case 2:
-                                store.setBixyVoiceRepliesEnabled(!store.isBixyVoiceRepliesEnabled());
-                                Toast.makeText(MainActivity.this,
-                                        store.isBixyVoiceRepliesEnabled() ? "Voice replies ON" : "Voice replies muted",
-                                        Toast.LENGTH_SHORT).show();
-                                break;
-                            case 3:
-                                triggerBixyOverlayAndListen();
-                                break;
-                            case 4:
-                                launchSystemVoicePopup();
-                                break;
-                            case 5:
-                                startBixyService(BixyService.ACTION_GREET_NOW);
-                                break;
-                            case 6:
-                                requestAllRuntimePermissions();
-                                break;
-                            case 7:
-                                try {
-                                    startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS));
-                                } catch (Exception e) {
-                                    Toast.makeText(MainActivity.this,
-                                            "Enable 'Bixy Media Control' in Notification Access",
-                                            Toast.LENGTH_LONG).show();
-                                }
-                                break;
-                            case 8:
-                                if (Build.VERSION.SDK_INT >= 23) {
-                                    try {
-                                        Intent i = new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS);
-                                        i.setData(Uri.parse("package:" + getPackageName()));
-                                        startActivity(i);
-                                    } catch (Exception ignored) {
-                                    }
-                                }
-                                break;
-                            case 9:
-                                showBixyCommandsHelp(reply);
-                                break;
-                        }
-                    }
-                })
-                .setNegativeButton("Close", null)
-                .show();
-    }
-
-    private void showBixyCommandsHelp(String lastReply) {
-        String msg = "Say \"Bixy\" + command (works even inside Android Auto!):\n\n"
-                + "• MUSIC & ANDROID AUTO\n"
-                + "  - \"Bixy change track\" / \"skip track\" / \"next song\"\n"
-                + "  - \"Bixy previous track\" / \"last song\"\n"
-                + "  - \"Bixy 10 seconds forward\" / \"reverse 10 seconds\"\n"
-                + "  - \"Bixy pause\" / \"play\"\n\n"
-                + "• STEREO CONTROLS\n"
-                + "  - \"Bixy turn on Wi-Fi\" / \"turn off Wi-Fi\"\n"
-                + "  - \"Bixy turn on Bluetooth\" / \"turn off Bluetooth\"\n"
-                + "  - \"Bixy brightness up / down / 60 percent\"\n"
-                + "  - \"Bixy volume up / down / mute / 50 percent\"\n\n"
-                + "• APPS, CAR & LAUNCHER\n"
-                + "  - \"Bixy open YouTube / Car Settings / BlackHole / Maps\"\n"
-                + "  - \"Bixy open all apps\" · \"Bixy screen off\" · \"wake up\"\n"
-                + "  - \"Bixy what is my speed / today distance / average speed\"\n"
-                + "  - \"Bixy new trip\" · \"Bixy turn off Bixy\"\n\n"
-                + "Last reply: " + lastReply;
-        new AlertDialog.Builder(this, R.style.DarkDialogTheme)
-                .setTitle("Bixy Voice Commands")
-                .setMessage(msg)
-                .setPositiveButton("Listen Now", new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface dialog, int which) {
-                        triggerBixyOverlayAndListen();
-                    }
-                })
-                .setNegativeButton("Close", null)
-                .show();
-    }
 
     private void showConfigDialog() {
         final TripStore store = TripStore.get(this);
@@ -2003,7 +1598,6 @@ public class MainActivity extends Activity {
         String[] items = {
                 "Cloud Sync & Phone App: " + syncTxt,
                 "Check for Updates (v" + AppUpdater.getCurrentVersion(this) + ")",
-                "Bixy Voice Assistant: " + (store.isBixyEnabled() ? "ON" : "OFF"),
                 "All Apps Drawer",
                 "Screen Off (Show Clock)",
                 "1-Tap Screen Wake: " + tapWakeTxt,
@@ -2024,24 +1618,23 @@ public class MainActivity extends Activity {
                         switch (which) {
                             case 0: showCloudSyncDialog(); break;
                             case 1: checkForUpdates(true); break;
-                            case 2: showBixyDialog(); break;
-                            case 3: openAppsDrawer(); break;
-                            case 4: enterClockMode(); break;
-                            case 5: toggleTapToWake(); break;
-                            case 6:
+                            case 2: openAppsDrawer(); break;
+                            case 3: enterClockMode(); break;
+                            case 4: toggleTapToWake(); break;
+                            case 5:
                                 store.setHideStatusBar(!store.isHideStatusBar());
                                 applySystemBarMode();
                                 break;
-                            case 7:
+                            case 6:
                                 store.setUseMph(!store.isUseMph());
                                 refreshGpsUI();
                                 refreshOdometerUI();
                                 break;
-                            case 8: showAutoTripPicker(); break;
-                            case 9: showSwcDialog(); break;
-                            case 10: openHomeChooser(); break;
-                            case 11: confirmResetDay(); break;
-                            case 12: AppLauncher.launchTile(MainActivity.this, AppLauncher.TILE_SETTINGS); break;
+                            case 7: showAutoTripPicker(); break;
+                            case 8: showSwcDialog(); break;
+                            case 9: openHomeChooser(); break;
+                            case 10: confirmResetDay(); break;
+                            case 11: AppLauncher.launchTile(MainActivity.this, AppLauncher.TILE_SETTINGS); break;
                         }
                     }
                 })
@@ -2254,24 +1847,12 @@ public class MainActivity extends Activity {
         return checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;
     }
 
-    private boolean hasMicPermission() {
-        if (Build.VERSION.SDK_INT < 23) return true;
-        return checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
-    }
-
     private void ensurePermissionsAndStartService() {
-        TripStore store = TripStore.get(this);
         boolean needLoc = Build.VERSION.SDK_INT >= 23 && !hasLocationPermission();
-        boolean needMic = Build.VERSION.SDK_INT >= 23 && store.isBixyEnabled() && !hasMicPermission() && !store.wasBixyMicAsked();
-
-        if (needLoc || needMic) {
-            if (needMic) store.setBixyMicAsked(true);
+        if (needLoc) {
             requestAllRuntimePermissions();
-        } else {
-            if (hasLocationPermission()) startTrackerService(null);
-            if (store.isBixyEnabled() || store.isBixyGreetingEnabled()) {
-                startBixyService(BixyService.ACTION_GREET_IF_DUE);
-            }
+        } else if (hasLocationPermission()) {
+            startTrackerService(null);
         }
     }
 
@@ -2282,9 +1863,6 @@ public class MainActivity extends Activity {
             perms.add(Manifest.permission.ACCESS_FINE_LOCATION);
             perms.add(Manifest.permission.ACCESS_COARSE_LOCATION);
         }
-        if (!hasMicPermission()) {
-            perms.add(Manifest.permission.RECORD_AUDIO);
-        }
         if (Build.VERSION.SDK_INT >= 33) {
             if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
                 perms.add(Manifest.permission.POST_NOTIFICATIONS);
@@ -2292,9 +1870,8 @@ public class MainActivity extends Activity {
         }
         if (!perms.isEmpty()) {
             requestPermissions(perms.toArray(new String[0]), REQ_PERMISSIONS);
-        } else {
-            if (hasLocationPermission()) startTrackerService(null);
-            startBixyService(BixyService.ACTION_GREET_IF_DUE);
+        } else if (hasLocationPermission()) {
+            startTrackerService(null);
         }
     }
 
@@ -2303,12 +1880,7 @@ public class MainActivity extends Activity {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode == REQ_PERMISSIONS) {
             refreshGpsUI();
-            refreshBixyUI();
             if (hasLocationPermission()) startTrackerService(null);
-            TripStore store = TripStore.get(this);
-            if (store.isBixyEnabled() || store.isBixyGreetingEnabled()) {
-                startBixyService(BixyService.ACTION_GREET_IF_DUE);
-            }
         }
     }
 
@@ -2331,20 +1903,6 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void startBixyService(String action) {
-        Intent svc = new Intent(this, BixyService.class);
-        if (action != null) svc.setAction(action);
-        try {
-            boolean isStop = BixyService.ACTION_STOP.equals(action);
-            boolean bixyOn = TripStore.get(this).isBixyEnabled();
-            if (!isStop && bixyOn && Build.VERSION.SDK_INT >= 26 && hasMicPermission()) {
-                startForegroundService(svc);
-            } else {
-                startService(svc);
-            }
-        } catch (Exception ignored) {
-        }
-    }
 
     private void installCrashLogger() {
         final Thread.UncaughtExceptionHandler prev = Thread.getDefaultUncaughtExceptionHandler();
@@ -2390,7 +1948,6 @@ public class MainActivity extends Activity {
         if (receiverRegistered) return;
         IntentFilter filter = new IntentFilter();
         filter.addAction(GpsTrackerService.ACTION_GPS_UPDATE);
-        filter.addAction(BixyService.ACTION_STATUS);
         filter.addAction(CloudSyncManager.ACTION_SYNC_PROGRESS);
         if (Build.VERSION.SDK_INT >= 33) {
             registerReceiver(gpsReceiver, filter, Context.RECEIVER_NOT_EXPORTED);

@@ -43,14 +43,12 @@ if errorlevel 1 (
 adb shell pm grant com.carlauncher.lite android.permission.ACCESS_FINE_LOCATION 2>nul
 adb shell pm grant com.carlauncher.lite android.permission.ACCESS_COARSE_LOCATION 2>nul
 adb shell pm grant com.carlauncher.lite android.permission.ACCESS_BACKGROUND_LOCATION 2>nul
-adb shell pm grant com.carlauncher.lite android.permission.RECORD_AUDIO 2>nul
 adb shell pm grant com.carlauncher.lite android.permission.BLUETOOTH_CONNECT 2>nul
 adb shell pm grant com.carlauncher.lite android.permission.POST_NOTIFICATIONS 2>nul
 adb shell appops set com.carlauncher.lite WRITE_SETTINGS allow 2>nul
 adb shell appops set com.carlauncher.lite REQUEST_INSTALL_PACKAGES allow 2>nul
 adb shell appops set com.carlauncher.lite SYSTEM_ALERT_WINDOW allow 2>nul
 adb shell settings put secure double_tap_to_wake 1 2>nul
-adb shell cmd notification allow_listener com.carlauncher.lite/com.carlauncher.lite.BixyMediaListenerService 2>nul
 
 echo [3/6] Launching DriveLite to verify it runs cleanly...
 adb shell am start -W -n com.carlauncher.lite/.MainActivity

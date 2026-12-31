@@ -50,11 +50,6 @@ public final class TripStore {
     private static final String KEY_SWC_KEY_PREFIX = "swc_key_";
     private static final String KEY_SWC_SCAN_PREFIX = "swc_scan_";
 
-    private static final String KEY_BIXY_ENABLED = "bixy_enabled";
-    private static final String KEY_BIXY_GREETING_ENABLED = "bixy_greeting_enabled";
-    private static final String KEY_BIXY_VOICE_REPLIES = "bixy_voice_replies";
-    private static final String KEY_BIXY_LAST_GREETING_MS = "bixy_last_greeting_ms";
-    private static final String KEY_BIXY_MIC_ASKED = "bixy_mic_asked";
     private static final String KEY_HIDE_STATUS_BAR = "hide_status_bar";
     private static final String KEY_TAP_TO_WAKE = "tap_to_wake_enabled";
     private static final String KEY_LAST_UPDATE_CHECK_MS = "last_update_check_ms";
@@ -715,46 +710,6 @@ public final class TripStore {
             }
         }
         return count;
-    }
-
-    public boolean isBixyEnabled() {
-        return prefs.getBoolean(KEY_BIXY_ENABLED, true);
-    }
-
-    public void setBixyEnabled(boolean enabled) {
-        prefs.edit().putBoolean(KEY_BIXY_ENABLED, enabled).apply();
-    }
-
-    public boolean isBixyGreetingEnabled() {
-        return prefs.getBoolean(KEY_BIXY_GREETING_ENABLED, true);
-    }
-
-    public void setBixyGreetingEnabled(boolean enabled) {
-        prefs.edit().putBoolean(KEY_BIXY_GREETING_ENABLED, enabled).apply();
-    }
-
-    public boolean isBixyVoiceRepliesEnabled() {
-        return prefs.getBoolean(KEY_BIXY_VOICE_REPLIES, true);
-    }
-
-    public void setBixyVoiceRepliesEnabled(boolean enabled) {
-        prefs.edit().putBoolean(KEY_BIXY_VOICE_REPLIES, enabled).apply();
-    }
-
-    public long getBixyLastGreetingMs() {
-        return prefs.getLong(KEY_BIXY_LAST_GREETING_MS, 0L);
-    }
-
-    public void setBixyLastGreetingMs(long ms) {
-        prefs.edit().putLong(KEY_BIXY_LAST_GREETING_MS, ms).apply();
-    }
-
-    public boolean wasBixyMicAsked() {
-        return prefs.getBoolean(KEY_BIXY_MIC_ASKED, false);
-    }
-
-    public void setBixyMicAsked(boolean asked) {
-        prefs.edit().putBoolean(KEY_BIXY_MIC_ASKED, asked).apply();
     }
 
     public boolean isHideStatusBar() {

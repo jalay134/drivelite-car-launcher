@@ -67,20 +67,17 @@ echo "=== [1/6] Detecting current default HOME launcher ==="
 OLD_LAUNCHER="$(detect_current_launcher)"
 echo "Current launcher detected: ${OLD_LAUNCHER:-<none/chooser>}"
 
-echo "=== [2/6] Installing DriveLite.apk & granting GPS + Bixy permissions ==="
+echo "=== [2/6] Installing DriveLite.apk & granting GPS + overlay permissions ==="
 adb install -r -g "$APK_PATH"
 adb shell pm grant "$PKG" android.permission.ACCESS_FINE_LOCATION 2>/dev/null || true
 adb shell pm grant "$PKG" android.permission.ACCESS_COARSE_LOCATION 2>/dev/null || true
 adb shell pm grant "$PKG" android.permission.ACCESS_BACKGROUND_LOCATION 2>/dev/null || true
-adb shell pm grant "$PKG" android.permission.RECORD_AUDIO 2>/dev/null || true
 adb shell pm grant "$PKG" android.permission.BLUETOOTH_CONNECT 2>/dev/null || true
 adb shell pm grant "$PKG" android.permission.POST_NOTIFICATIONS 2>/dev/null || true
 adb shell appops set "$PKG" WRITE_SETTINGS allow 2>/dev/null || true
 adb shell appops set "$PKG" REQUEST_INSTALL_PACKAGES allow 2>/dev/null || true
 adb shell appops set "$PKG" SYSTEM_ALERT_WINDOW allow 2>/dev/null || true
 adb shell settings put secure double_tap_to_wake 1 2>/dev/null || true
-adb shell cmd notification allow_listener "$PKG/$PKG.BixyMediaListenerService" 2>/dev/null || \
-  adb shell settings put secure enabled_notification_listeners "$PKG/$PKG.BixyMediaListenerService" 2>/dev/null || true
 
 echo "=== [3/6] Verifying DriveLite starts cleanly BEFORE touching old launcher ==="
 adb shell am start -W -n "$PKG/.MainActivity"

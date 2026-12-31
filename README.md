@@ -16,12 +16,6 @@ An ultra-lightweight (~105 KB), zero-dependency Android home screen launcher bui
   - **Android Auto** (auto-detects ZLink, TLink, CarLink, Headunit Reloaded, Android Auto), **Maps**, **Music**, **Bluetooth**, and **Settings**
   - Long-press any tile to assign any installed app
   - **`APPS`** button opens a preloaded, icon-cached grid of all installed stereo apps (`Car Settings`, `YouTube`, `YT Music`, etc.)
-- **BIXY Voice Assistant (Animated Siri/Google Assistant-Style Overlay)**
-  - Warm dual-note `E5 → A5` startup chime + offline female TTS welcome greeting (*"Hi! Welcome to the car. Have a safe drive! I'm Bixy, your voice assistant. Please let me know if you need any assistance."*)
-  - Live glowing multi-ribbon soundwave animation + real-time speech transcription
-  - Works with **Android Auto** & local media players (`skip track`, `previous track`, `10 seconds forward`, `reverse 10 seconds`, `pause`, `play`)
-  - Stereo commands: Wi-Fi, Bluetooth, Brightness, Volume, Clock Mode, Wake Up, Trip/Speed readouts, `open <any app>`
-  - Toggleable **ON/OFF**, **System Mic** fallback button, and first-launch microphone prompt
 - **Night / Screen-Off Clock Mode & 1-Tap Screen Wake**
   - Pitch-black `#000000` dimmed clock (`DIM: ULTRA` / `DIM: LOW`) with burn-in pixel shift and optional whisper-dim trip stats
   - **Instant 1-Tap Wake (`ACTION_DOWN`)** anywhere on the screen — no need to reach for Power or Volume buttons while driving
@@ -30,7 +24,7 @@ An ultra-lightweight (~105 KB), zero-dependency Android home screen launcher bui
   - Stereo records **start/end GPS coords**, sampled route breadcrumbs, auto title (`Morning/Afternoon/Evening/Night Drive`), **distance**, **avg/max speed**, and **duration** — 100% offline
   - Tapping any trip shows a dark **Trip Details** view with an offline route polyline preview (`TripRouteView`), green start pin → red end pin timeline, and cached street names
   - **Free Firebase Auth (Google Sign-In) + Firestore Cloud Sync:** Pair once with a **6-digit code** (no passwords on the dash). Whenever the stereo joins Wi-Fi, trips sync automatically to your phone with auto-resolved street names (OpenStreetMap Nominatim + Home/Office nicknames)
-  - **DriveLite Mobile Companion App:** Live interactive map app at `https://drivelite-hub-811671792267.asia-southeast1.run.app` (installable PWA) + lightweight **`DriveLiteMobile.apk`** launcher on Releases
+  - **DriveLite Mobile Companion App:** Native Material 3 Android APK (`DriveLiteMobile.apk`) + live web hub at `https://drivelite-hub-811671792267.asia-southeast1.run.app`
 - **Wi-Fi Auto-Update with Changelog (Built-in GitHub OTA)**
   - When connected to Wi-Fi, automatically checks `jalay134/drivelite-car-launcher` releases (every 30 min or manually from `⚙ → Check for Updates`)
   - Shows a dark **Update Available** popup with full release changelog, **Update Now** progress bar, **Later**, and **Skip**
@@ -39,9 +33,7 @@ An ultra-lightweight (~105 KB), zero-dependency Android home screen launcher bui
   - Built-in live `keyCode` / `scanCode` tester and global remapper (`SWC` button)
   - Keeps stereo top system bar visible by default (`Hide Top Status Bar` toggle in Settings)
 
-| BIXY Animated Voice Overlay | Screen-Off Clock Mode |
-|---|---|
-| ![BIXY Voice Overlay](docs/bixy-voice.png) | ![Night Clock Mode](docs/clock-mode.png) |
+![Night Clock Mode](docs/clock-mode.png)
 
 ## Quick Install via ADB
 

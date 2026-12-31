@@ -8,9 +8,8 @@ import android.content.pm.PackageManager;
 import android.os.Build;
 
 /**
- * Restarts offline GPS tracking and Bixy voice assistant (with startup welcome chime)
- * cleanly when the car stereo boots up (ACC ON) — only starting foreground services
- * when the matching runtime permissions are already granted.
+ * Restarts offline GPS tracking cleanly when the car stereo boots up (ACC ON)
+ * — only starting the foreground service when location permission is granted.
  */
 public class BootReceiver extends BroadcastReceiver {
     @Override
@@ -22,27 +21,14 @@ public class BootReceiver extends BroadcastReceiver {
                 || context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;
         if (hasLoc) {
             Intent gps = new Intent(context, GpsTrackerService.class);
-            startForegroundCompat(context, gps);
-        }
-
-        boolean hasMic = Build.VERSION.SDK_INT < 23
-                || context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
-        TripStore store = TripStore.get(context);
-        if (hasMic && store.isBixyEnabled()) {
-            Intent bixy = new Intent(context, BixyService.class);
-            bixy.setAction(BixyService.ACTION_GREET_IF_DUE);
-            startForegroundCompat(context, bixy);
-        }
-    }
-
-    private static void startForegroundCompat(Context context, Intent svc) {
-        try {
-            if (Build.VERSION.SDK_INT >= 26) {
-                context.startForegroundService(svc);
-            } else {
-                context.startService(svc);
+            try {
+                if (Build.VERSION.SDK_INT >= 26) {
+                    context.startForegroundService(gps);
+                } else {
+                    context.startService(gps);
+                }
+            } catch (Exception ignored) {
             }
-        } catch (Exception ignored) {
         }
     }
 }
