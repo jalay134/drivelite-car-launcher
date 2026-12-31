@@ -498,6 +498,334 @@ app.post('/api/trips/sync', verifyDevice, async (req, res) => {
   }
 });
 
+// --- Native Android Companion App API (OAuth handoff + Scoped Mobile Token) ---
+
+async function verifyMobile(req, res, next) {
+  try {
+    const auth = req.headers.authorization || '';
+    if (!auth.startsWith('Bearer ')) {
+      return res.status(401).json({ error: 'Please sign in again.' });
+    }
+    const raw = auth.slice(7).trim();
+    if (raw.length < 24 || raw.length > 160) {
+      return res.status(401).json({ error: 'Invalid mobile session token.' });
+    }
+    const tokenHash = sha256(raw);
+    const doc = await db.collection('device_tokens').doc(tokenHash).get();
+    if (!doc.exists) {
+      return res.status(401).json({ error: 'Session expired or signed out.' });
+    }
+    const data = doc.data();
+    if (!data || data.revoked === true || !data.uid || data.role !== 'mobile') {
+      return res.status(401).json({ error: 'Session is no longer valid.' });
+    }
+    req.mobile = { ...data, tokenHash };
+    next();
+  } catch (err) {
+    return res.status(500).json({ error: 'Auth verification failed' });
+  }
+}
+
+app.post('/api/mobile/handoff', verifyUser, async (req, res) => {
+  try {
+    const uid = req.user.uid;
+    const email = cleanStr(req.user.email || '', 320);
+    const displayName = cleanStr(req.user.name || '', 100, 'DriveLite User');
+    const photoURL = cleanStr(req.user.picture || '', 2048);
+    const expiresAtMs = Date.now() + 5 * 60 * 1000;
+
+    // Ensure owner profile doc exists
+    await db.collection('users').doc(uid).set({
+      uid,
+      displayName,
+      email,
+      photoURL,
+      updatedAt: FieldValue.serverTimestamp(),
+    }, { merge: true });
+
+    let code = '';
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const candidate = String(crypto.randomInt(100000, 1000000));
+      const ref = db.collection('pair_codes').doc(candidate);
+      const snap = await ref.get();
+      if (!snap.exists || snap.data().used || snap.data().expiresAtMs < Date.now()) {
+        await ref.set({
+          uid,
+          purpose: 'mobile_auth',
+          displayName,
+          email,
+          photoURL,
+          accountLabel: maskEmail(email),
+          expiresAtMs,
+          used: false,
+          createdAt: FieldValue.serverTimestamp(),
+        });
+        code = candidate;
+        break;
+      }
+    }
+    if (!code) return res.status(503).json({ error: 'Could not create sign-in code.' });
+    res.json({ code, expiresAtMs });
+  } catch (err) {
+    console.error('mobile/handoff error:', err);
+    res.status(500).json({ error: 'Failed to start mobile sign-in' });
+  }
+});
+
+app.post('/api/mobile/exchange', async (req, res) => {
+  try {
+    const rawCode = cleanStr(req.body && req.body.code, 12).replace(/\D+/g, '');
+    if (rawCode.length !== 6) {
+      return res.status(400).json({ error: 'Enter the 6-digit sign-in code.' });
+    }
+    const codeRef = db.collection('pair_codes').doc(rawCode);
+    const result = await db.runTransaction(async (tx) => {
+      const snap = await tx.get(codeRef);
+      if (!snap.exists) return { status: 404, error: 'Invalid code. Try signing in again.' };
+      const data = snap.data();
+      if (data.used) return { status: 409, error: 'This code was already used.' };
+      if (Date.now() > Number(data.expiresAtMs || 0)) {
+        return { status: 410, error: 'This code expired. Please sign in again.' };
+      }
+
+      const sessionId = 'mobile_' + crypto.randomBytes(6).toString('hex');
+      const rawToken = crypto.randomBytes(32).toString('base64url');
+      const tokenHash = sha256(rawToken);
+      tx.update(codeRef, { used: true, usedAt: FieldValue.serverTimestamp(), deviceId: sessionId });
+      tx.set(db.collection('device_tokens').doc(tokenHash), {
+        uid: data.uid,
+        role: 'mobile',
+        deviceId: sessionId,
+        deviceName: cleanStr(req.body && req.body.deviceName, 80, 'Android Phone'),
+        revoked: false,
+        createdAt: FieldValue.serverTimestamp(),
+        lastSyncMs: Date.now(),
+      });
+      return {
+        status: 200,
+        token: rawToken,
+        uid: data.uid,
+        displayName: data.displayName || 'DriveLite User',
+        email: data.email || data.accountLabel || '',
+        photoURL: data.photoURL || '',
+      };
+    });
+    if (result.status !== 200) return res.status(result.status).json({ error: result.error });
+    res.json(result);
+  } catch (err) {
+    console.error('mobile/exchange error:', err);
+    res.status(500).json({ error: 'Could not complete sign-in.' });
+  }
+});
+
+app.get('/api/mobile/dashboard', verifyMobile, async (req, res) => {
+  try {
+    const uid = req.mobile.uid;
+    const [profileSnap, tripsSnap, devicesSnap, placesSnap] = await Promise.all([
+      db.collection('users').doc(uid).get(),
+      db.collection('users').doc(uid).collection('trips').orderBy('startMs', 'desc').limit(200).get(),
+      db.collection('users').doc(uid).collection('devices').get(),
+      db.collection('users').doc(uid).collection('places').get(),
+    ]);
+
+    const trips = [];
+    tripsSnap.forEach((doc) => {
+      const d = doc.data();
+      trips.push({
+        tripId: d.tripId || doc.id,
+        title: d.title || 'Drive',
+        date: d.date || '',
+        tripNumber: Number(d.tripNumber) || 1,
+        meters: Number(d.meters) || 0,
+        startMs: Number(d.startMs) || 0,
+        endMs: Number(d.endMs) || 0,
+        avgKmh: Number(d.avgKmh) || 0,
+        maxKmh: Number(d.maxKmh) || 0,
+        startLat: Number(d.startLat) || 0,
+        startLon: Number(d.startLon) || 0,
+        endLat: Number(d.endLat) || 0,
+        endLon: Number(d.endLon) || 0,
+        startName: d.startName || '',
+        endName: d.endName || '',
+        routeJson: d.routeJson || '[]',
+        deviceName: d.deviceName || 'Car Stereo',
+      });
+    });
+
+    const devices = [];
+    devicesSnap.forEach((doc) => {
+      const d = doc.data();
+      devices.push({
+        deviceId: d.deviceId || doc.id,
+        deviceName: d.deviceName || 'Car Stereo',
+        lastSyncMs: Number(d.lastSyncMs) || 0,
+      });
+    });
+
+    const places = [];
+    placesSnap.forEach((doc) => {
+      const d = doc.data();
+      places.push({
+        placeId: doc.id,
+        label: d.label || '',
+        address: d.address || '',
+        lat: Number(d.lat) || 0,
+        lon: Number(d.lon) || 0,
+      });
+    });
+
+    const pData = profileSnap.exists ? profileSnap.data() : {};
+    res.json({
+      profile: {
+        uid,
+        displayName: pData.displayName || 'DriveLite User',
+        email: pData.email || '',
+        photoURL: pData.photoURL || '',
+      },
+      trips,
+      devices,
+      places,
+      serverTimeMs: Date.now(),
+    });
+  } catch (err) {
+    console.error('mobile/dashboard error:', err);
+    res.status(500).json({ error: 'Failed to load dashboard data.' });
+  }
+});
+
+app.post('/api/mobile/pair/create', verifyMobile, async (req, res) => {
+  try {
+    const uid = req.mobile.uid;
+    const pSnap = await db.collection('users').doc(uid).get();
+    const email = pSnap.exists ? (pSnap.data().email || '') : '';
+    const displayName = pSnap.exists ? (pSnap.data().displayName || 'DriveLite User') : 'DriveLite User';
+    const expiresAtMs = Date.now() + 10 * 60 * 1000;
+
+    let code = '';
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const candidate = String(crypto.randomInt(100000, 1000000));
+      const ref = db.collection('pair_codes').doc(candidate);
+      const snap = await ref.get();
+      if (!snap.exists || snap.data().used || snap.data().expiresAtMs < Date.now()) {
+        await ref.set({
+          uid,
+          purpose: 'stereo_pair',
+          accountLabel: maskEmail(email),
+          displayName,
+          expiresAtMs,
+          used: false,
+          createdAt: FieldValue.serverTimestamp(),
+        });
+        code = candidate;
+        break;
+      }
+    }
+    if (!code) return res.status(503).json({ error: 'Could not allocate pairing code.' });
+    res.json({ code, expiresAtMs });
+  } catch (err) {
+    console.error('mobile/pair/create error:', err);
+    res.status(500).json({ error: 'Failed to generate pairing code.' });
+  }
+});
+
+app.post('/api/mobile/devices/revoke', verifyMobile, async (req, res) => {
+  try {
+    const uid = req.mobile.uid;
+    const deviceId = cleanStr(req.body && req.body.deviceId, 80);
+    if (!deviceId) return res.status(400).json({ error: 'Missing deviceId' });
+    const devRef = db.collection('users').doc(uid).collection('devices').doc(deviceId);
+    const tokensSnap = await db.collection('device_tokens')
+      .where('uid', '==', uid)
+      .where('deviceId', '==', deviceId)
+      .get();
+    const batch = db.batch();
+    tokensSnap.forEach((doc) => batch.delete(doc.ref));
+    batch.delete(devRef);
+    await batch.commit();
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to unlink stereo.' });
+  }
+});
+
+app.post('/api/mobile/trips/rename', verifyMobile, async (req, res) => {
+  try {
+    const uid = req.mobile.uid;
+    const tripId = cleanStr(req.body && req.body.tripId, 80);
+    const title = cleanStr(req.body && req.body.title, 80);
+    if (!tripId || !title) return res.status(400).json({ error: 'Missing tripId or title' });
+    await db.collection('users').doc(uid).collection('trips').doc(tripId).update({ title });
+    res.json({ ok: true, title });
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to rename trip.' });
+  }
+});
+
+app.delete('/api/mobile/trips/:tripId', verifyMobile, async (req, res) => {
+  try {
+    const uid = req.mobile.uid;
+    const tripId = cleanStr(req.params.tripId, 80);
+    if (!tripId) return res.status(400).json({ error: 'Missing tripId' });
+    await db.collection('users').doc(uid).collection('trips').doc(tripId).delete();
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to delete trip.' });
+  }
+});
+
+app.post('/api/mobile/places', verifyMobile, async (req, res) => {
+  try {
+    const uid = req.mobile.uid;
+    const label = cleanStr(req.body && req.body.label, 40);
+    const address = cleanStr(req.body && req.body.address, 180);
+    const lat = clampNum(req.body && req.body.lat, -90, 90, 0);
+    const lon = clampNum(req.body && req.body.lon, -180, 180, 0);
+    const tripId = cleanStr(req.body && req.body.tripId, 80);
+    const which = cleanStr(req.body && req.body.which, 10);
+    if (!label || !validCoord(lat, lon)) return res.status(400).json({ error: 'Invalid place label or coordinates.' });
+
+    const docRef = await db.collection('users').doc(uid).collection('places').add({
+      ownerId: uid,
+      label,
+      lat,
+      lon,
+      address: address || `${lat.toFixed(4)}, ${lon.toFixed(4)}`,
+      createdAt: FieldValue.serverTimestamp(),
+    });
+    if (tripId && (which === 'start' || which === 'end')) {
+      const field = which === 'start' ? 'startName' : 'endName';
+      await db.collection('users').doc(uid).collection('trips').doc(tripId).update({ [field]: label });
+    }
+    res.json({ ok: true, placeId: docRef.id, label });
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to save place.' });
+  }
+});
+
+app.delete('/api/mobile/places/:placeId', verifyMobile, async (req, res) => {
+  try {
+    const uid = req.mobile.uid;
+    const placeId = cleanStr(req.params.placeId, 80);
+    await db.collection('users').doc(uid).collection('places').doc(placeId).delete();
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to remove place.' });
+  }
+});
+
+app.post('/api/mobile/logout', verifyMobile, async (req, res) => {
+  try {
+    await db.collection('device_tokens').doc(req.mobile.tokenHash).delete();
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to sign out.' });
+  }
+});
+
+app.get('/mobile-auth', (_req, res) => {
+  res.sendFile(path.join(__dirname, 'public', 'mobile-auth.html'));
+});
+
 // Static Mobile Web App (PWA)
 app.use(express.static(path.join(__dirname, 'public'), {
   index: 'index.html',
