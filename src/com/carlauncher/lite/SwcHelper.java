@@ -224,7 +224,7 @@ public final class SwcHelper {
                             == android.content.pm.PackageManager.PERMISSION_GRANTED;
                     Intent listen = new Intent(context, BixyService.class);
                     listen.setAction(BixyService.ACTION_LISTEN_NOW);
-                    if (Build.VERSION.SDK_INT >= 26 && hasMic) {
+                    if (Build.VERSION.SDK_INT >= 26 && hasMic && TripStore.get(context).isBixyEnabled()) {
                         context.startForegroundService(listen);
                     } else {
                         context.startService(listen);

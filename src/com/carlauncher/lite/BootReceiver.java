@@ -28,7 +28,7 @@ public class BootReceiver extends BroadcastReceiver {
         boolean hasMic = Build.VERSION.SDK_INT < 23
                 || context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
         TripStore store = TripStore.get(context);
-        if (hasMic && (store.isBixyEnabled() || store.isBixyGreetingEnabled())) {
+        if (hasMic && store.isBixyEnabled()) {
             Intent bixy = new Intent(context, BixyService.class);
             bixy.setAction(BixyService.ACTION_GREET_IF_DUE);
             startForegroundCompat(context, bixy);

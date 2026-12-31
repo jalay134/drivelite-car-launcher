@@ -123,9 +123,16 @@ public final class BixyCommandHandler {
 
         // --- 9. Trip & GPS voice readouts ---
         if (hasAny(cmd, "new trip", "start new trip", "reset trip")) {
-            Intent svc = new Intent(context, GpsTrackerService.class);
-            svc.setAction(GpsTrackerService.ACTION_NEW_TRIP);
-            startServiceCompat(context, svc);
+            boolean hasLoc = Build.VERSION.SDK_INT < 23
+                    || context.checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION)
+                    == android.content.pm.PackageManager.PERMISSION_GRANTED;
+            if (hasLoc) {
+                Intent svc = new Intent(context, GpsTrackerService.class);
+                svc.setAction(GpsTrackerService.ACTION_NEW_TRIP);
+                startServiceCompat(context, svc);
+            } else {
+                TripStore.get(context).startNewTrip();
+            }
             return new Result(true, "Started a new trip.", false);
         }
         if (hasAny(cmd, "my speed", "current speed", "how fast")) {

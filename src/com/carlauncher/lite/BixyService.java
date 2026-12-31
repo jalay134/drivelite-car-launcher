@@ -116,12 +116,17 @@ public class BixyService extends Service implements TextToSpeech.OnInitListener,
     public void onCreate() {
         super.onCreate();
         createNotificationChannel();
+        startForegroundSafely();
         initTts();
         initRecognizerIntent();
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        // Always satisfy startForegroundService() contract immediately on Android 8–14
+        // so calling stopSelf() for ACTION_STOP / Bixy OFF / cooldown never throws RemoteServiceException.
+        startForegroundSafely();
+
         TripStore store = TripStore.get(this);
         String action = intent != null ? intent.getAction() : ACTION_START;
 
@@ -139,7 +144,6 @@ public class BixyService extends Service implements TextToSpeech.OnInitListener,
         boolean shouldListenNow = ACTION_LISTEN_NOW.equals(action);
 
         if (shouldGreetNow) {
-            startForegroundSafely();
             playWelcomeGreeting();
             if (store.isBixyEnabled() && hasMicPermission()) {
                 handler.postDelayed(restartListenRunnable, 5_500L);
@@ -151,7 +155,6 @@ public class BixyService extends Service implements TextToSpeech.OnInitListener,
             long now = System.currentTimeMillis();
             if (now - store.getBixyLastGreetingMs() >= GREETING_COOLDOWN_MS) {
                 store.setBixyLastGreetingMs(now);
-                startForegroundSafely();
                 playWelcomeGreeting();
             }
         }
@@ -166,8 +169,6 @@ public class BixyService extends Service implements TextToSpeech.OnInitListener,
             }
             return START_NOT_STICKY;
         }
-
-        startForegroundSafely();
 
         if (!hasMicPermission()) {
             setState(STATE_NO_MIC);
@@ -830,12 +831,9 @@ public class BixyService extends Service implements TextToSpeech.OnInitListener,
     private void startForegroundSafely() {
         Notification notif = buildNotification("Say \"Bixy\" followed by a command");
         try {
-            if (Build.VERSION.SDK_INT >= 30) {
-                if (!hasMicPermission()) {
-                    return;
-                }
+            if (Build.VERSION.SDK_INT >= 30 && hasMicPermission()) {
                 startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
-            } else {
+            } else if (Build.VERSION.SDK_INT < 34) {
                 startForeground(NOTIF_ID, notif);
             }
         } catch (Exception ignored) {

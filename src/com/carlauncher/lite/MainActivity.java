@@ -2336,7 +2336,8 @@ public class MainActivity extends Activity {
         if (action != null) svc.setAction(action);
         try {
             boolean isStop = BixyService.ACTION_STOP.equals(action);
-            if (!isStop && Build.VERSION.SDK_INT >= 26 && hasMicPermission()) {
+            boolean bixyOn = TripStore.get(this).isBixyEnabled();
+            if (!isStop && bixyOn && Build.VERSION.SDK_INT >= 26 && hasMicPermission()) {
                 startForegroundService(svc);
             } else {
                 startService(svc);
