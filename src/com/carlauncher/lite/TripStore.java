@@ -2,6 +2,7 @@ package com.carlauncher.lite;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.location.Location;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -9,26 +10,39 @@ import org.json.JSONObject;
 
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Calendar;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.UUID;
 
 /**
- * Lightweight offline storage for daily and per-trip GPS odometers,
- * tile app bindings, and steering wheel control (SWC) key mappings.
+ * Lightweight offline storage for daily/per-trip GPS odometers, sampled route
+ * breadcrumbs, cached start/end street names, tile bindings, SWC mappings,
+ * and optional DriveLite Cloud Hub sync pairing.
  */
 public final class TripStore {
     private static final String PREF_NAME = "drivelite_store";
 
     private static final String KEY_DATE = "date";
     private static final String KEY_TODAY_METERS = "today_meters";
+    private static final String KEY_TRIP_ID = "trip_id";
     private static final String KEY_TRIP_METERS = "trip_meters";
     private static final String KEY_TRIP_NUMBER = "trip_number";
     private static final String KEY_TRIP_START_MS = "trip_start_ms";
     private static final String KEY_TRIP_MAX_KMH = "trip_max_kmh";
     private static final String KEY_TODAY_MAX_KMH = "today_max_kmh";
     private static final String KEY_LAST_MOVE_MS = "last_move_ms";
+    private static final String KEY_TRIP_START_LAT = "trip_start_lat";
+    private static final String KEY_TRIP_START_LON = "trip_start_lon";
+    private static final String KEY_TRIP_END_LAT = "trip_end_lat";
+    private static final String KEY_TRIP_END_LON = "trip_end_lon";
+    private static final String KEY_TRIP_ROUTE_JSON = "trip_route_json";
+    private static final String KEY_LAST_ROUTE_LAT = "last_route_lat";
+    private static final String KEY_LAST_ROUTE_LON = "last_route_lon";
+    private static final String KEY_LAST_ROUTE_MS = "last_route_ms";
     private static final String KEY_COMPLETED_TRIPS = "completed_trips";
+    private static final String KEY_TRIP_HISTORY = "trip_history";
 
     private static final String KEY_USE_MPH = "use_mph";
     private static final String KEY_AUTO_TRIP_MIN = "auto_trip_min";
@@ -46,27 +60,68 @@ public final class TripStore {
     private static final String KEY_LAST_UPDATE_CHECK_MS = "last_update_check_ms";
     private static final String KEY_SKIPPED_UPDATE_VER = "skipped_update_version";
 
+    private static final String KEY_SYNC_SERVER_URL = "sync_server_url";
+    private static final String KEY_SYNC_DEVICE_ID = "sync_device_id";
+    private static final String KEY_SYNC_DEVICE_TOKEN = "sync_device_token";
+    private static final String KEY_SYNC_ACCOUNT_LABEL = "sync_account_label";
+    private static final String KEY_SYNC_LAST_MS = "sync_last_ms";
+
     public static final double KM_TO_MILES = 0.621371;
     public static final double METERS_PER_KM = 1000.0;
+    private static final int MAX_HISTORY_TRIPS = 60;
+    private static final int MAX_ROUTE_POINTS = 160;
+    private static final float MIN_ROUTE_STEP_METERS = 30f;
+    private static final long MIN_ROUTE_STEP_MS = 10_000L;
 
     public static final class TripRecord {
+        public final String tripId;
+        public final String date;
+        public final String title;
         public final int number;
         public final double meters;
         public final long startMs;
         public final long endMs;
         public final float maxKmh;
+        public final double startLat;
+        public final double startLon;
+        public final double endLat;
+        public final double endLon;
+        public final String startName;
+        public final String endName;
+        public final String routeJson;
+        public final boolean synced;
 
         public TripRecord(int number, double meters, long startMs, long endMs, float maxKmh) {
+            this(newTripId(startMs, number), todayDateString(), defaultTripTitle(startMs),
+                    number, meters, startMs, endMs, maxKmh, 0.0, 0.0, 0.0, 0.0, "", "", "[]", false);
+        }
+
+        public TripRecord(String tripId, String date, String title, int number, double meters,
+                          long startMs, long endMs, float maxKmh,
+                          double startLat, double startLon, double endLat, double endLon,
+                          String startName, String endName, String routeJson, boolean synced) {
+            this.tripId = tripId;
+            this.date = date;
+            this.title = title;
             this.number = number;
             this.meters = meters;
             this.startMs = startMs;
             this.endMs = endMs;
             this.maxKmh = maxKmh;
+            this.startLat = startLat;
+            this.startLon = startLon;
+            this.endLat = endLat;
+            this.endLon = endLon;
+            this.startName = startName != null ? startName : "";
+            this.endName = endName != null ? endName : "";
+            this.routeJson = routeJson != null ? routeJson : "[]";
+            this.synced = synced;
         }
     }
 
     public static final class Snapshot {
         public String date;
+        public String tripId;
         public double todayMeters;
         public double tripMeters;
         public int tripNumber;
@@ -74,6 +129,11 @@ public final class TripStore {
         public float tripMaxKmh;
         public float todayMaxKmh;
         public long lastMoveMs;
+        public double tripStartLat;
+        public double tripStartLon;
+        public double tripEndLat;
+        public double tripEndLon;
+        public String tripRouteJson;
         public List<TripRecord> completedTrips;
     }
 
@@ -95,10 +155,26 @@ public final class TripStore {
         return new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date());
     }
 
+    public static String defaultTripTitle(long startMs) {
+        Calendar cal = Calendar.getInstance();
+        cal.setTimeInMillis(startMs > 0L ? startMs : System.currentTimeMillis());
+        int h = cal.get(Calendar.HOUR_OF_DAY);
+        if (h >= 5 && h < 12) return "Morning Drive";
+        if (h >= 12 && h < 17) return "Afternoon Drive";
+        if (h >= 17 && h < 21) return "Evening Drive";
+        return "Night Drive";
+    }
+
+    private static String newTripId(long startMs, int num) {
+        String shortUuid = UUID.randomUUID().toString().replace("-", "").substring(0, 8);
+        return "t_" + (startMs / 1000L) + "_" + num + "_" + shortUuid;
+    }
+
     public synchronized Snapshot getSnapshot() {
         ensureCurrentDate();
         Snapshot s = new Snapshot();
         s.date = prefs.getString(KEY_DATE, todayDateString());
+        s.tripId = prefs.getString(KEY_TRIP_ID, newTripId(System.currentTimeMillis(), 1));
         s.todayMeters = Double.longBitsToDouble(prefs.getLong(KEY_TODAY_METERS, 0L));
         s.tripMeters = Double.longBitsToDouble(prefs.getLong(KEY_TRIP_METERS, 0L));
         s.tripNumber = prefs.getInt(KEY_TRIP_NUMBER, 1);
@@ -106,13 +182,41 @@ public final class TripStore {
         s.tripMaxKmh = prefs.getFloat(KEY_TRIP_MAX_KMH, 0f);
         s.todayMaxKmh = prefs.getFloat(KEY_TODAY_MAX_KMH, 0f);
         s.lastMoveMs = prefs.getLong(KEY_LAST_MOVE_MS, 0L);
+        s.tripStartLat = Double.longBitsToDouble(prefs.getLong(KEY_TRIP_START_LAT, 0L));
+        s.tripStartLon = Double.longBitsToDouble(prefs.getLong(KEY_TRIP_START_LON, 0L));
+        s.tripEndLat = Double.longBitsToDouble(prefs.getLong(KEY_TRIP_END_LAT, 0L));
+        s.tripEndLon = Double.longBitsToDouble(prefs.getLong(KEY_TRIP_END_LON, 0L));
+        s.tripRouteJson = prefs.getString(KEY_TRIP_ROUTE_JSON, "[]");
         s.completedTrips = parseTrips(prefs.getString(KEY_COMPLETED_TRIPS, "[]"));
         return s;
     }
 
+    public synchronized TripRecord getActiveTripRecord() {
+        Snapshot s = getSnapshot();
+        long endMs = s.lastMoveMs > 0L ? s.lastMoveMs : System.currentTimeMillis();
+        return new TripRecord(
+                s.tripId,
+                s.date,
+                defaultTripTitle(s.tripStartMs),
+                s.tripNumber,
+                s.tripMeters,
+                s.tripStartMs,
+                Math.max(s.tripStartMs, endMs),
+                s.tripMaxKmh,
+                s.tripStartLat,
+                s.tripStartLon,
+                s.tripEndLat,
+                s.tripEndLon,
+                "",
+                "",
+                s.tripRouteJson,
+                false
+        );
+    }
+
     /**
-     * Automatically rolls over daily counters at local midnight.
-     * Also checks auto-new-trip idle timeout if configured.
+     * Rolls over daily counters at local midnight while preserving any completed
+     * trips inside KEY_TRIP_HISTORY so unsynced trips are never lost overnight!
      */
     public synchronized boolean ensureCurrentDate() {
         String today = todayDateString();
@@ -121,6 +225,7 @@ public final class TripStore {
             long now = System.currentTimeMillis();
             prefs.edit()
                     .putString(KEY_DATE, today)
+                    .putString(KEY_TRIP_ID, newTripId(now, 1))
                     .putLong(KEY_TODAY_METERS, Double.doubleToRawLongBits(0.0))
                     .putLong(KEY_TRIP_METERS, Double.doubleToRawLongBits(0.0))
                     .putInt(KEY_TRIP_NUMBER, 1)
@@ -128,14 +233,29 @@ public final class TripStore {
                     .putFloat(KEY_TRIP_MAX_KMH, 0f)
                     .putFloat(KEY_TODAY_MAX_KMH, 0f)
                     .putLong(KEY_LAST_MOVE_MS, 0L)
+                    .putLong(KEY_TRIP_START_LAT, 0L)
+                    .putLong(KEY_TRIP_START_LON, 0L)
+                    .putLong(KEY_TRIP_END_LAT, 0L)
+                    .putLong(KEY_TRIP_END_LON, 0L)
+                    .putString(KEY_TRIP_ROUTE_JSON, "[]")
+                    .putLong(KEY_LAST_ROUTE_LAT, 0L)
+                    .putLong(KEY_LAST_ROUTE_LON, 0L)
+                    .putLong(KEY_LAST_ROUTE_MS, 0L)
                     .putString(KEY_COMPLETED_TRIPS, "[]")
                     .apply();
             return true;
         }
         if (!today.equals(savedDate)) {
+            // Archive yesterday's active trip into history before rolling over
+            double activeMeters = Double.longBitsToDouble(prefs.getLong(KEY_TRIP_METERS, 0L));
+            long lastMove = prefs.getLong(KEY_LAST_MOVE_MS, 0L);
+            if (activeMeters >= 10.0) {
+                archiveActiveTrip(savedDate, lastMove > 0L ? lastMove : System.currentTimeMillis());
+            }
             long now = System.currentTimeMillis();
             prefs.edit()
                     .putString(KEY_DATE, today)
+                    .putString(KEY_TRIP_ID, newTripId(now, 1))
                     .putLong(KEY_TODAY_METERS, Double.doubleToRawLongBits(0.0))
                     .putLong(KEY_TRIP_METERS, Double.doubleToRawLongBits(0.0))
                     .putInt(KEY_TRIP_NUMBER, 1)
@@ -143,6 +263,14 @@ public final class TripStore {
                     .putFloat(KEY_TRIP_MAX_KMH, 0f)
                     .putFloat(KEY_TODAY_MAX_KMH, 0f)
                     .putLong(KEY_LAST_MOVE_MS, 0L)
+                    .putLong(KEY_TRIP_START_LAT, 0L)
+                    .putLong(KEY_TRIP_START_LON, 0L)
+                    .putLong(KEY_TRIP_END_LAT, 0L)
+                    .putLong(KEY_TRIP_END_LON, 0L)
+                    .putString(KEY_TRIP_ROUTE_JSON, "[]")
+                    .putLong(KEY_LAST_ROUTE_LAT, 0L)
+                    .putLong(KEY_LAST_ROUTE_LON, 0L)
+                    .putLong(KEY_LAST_ROUTE_MS, 0L)
                     .putString(KEY_COMPLETED_TRIPS, "[]")
                     .apply();
             return true;
@@ -150,10 +278,6 @@ public final class TripStore {
         return false;
     }
 
-    /**
-     * If the car has been stationary/off longer than the configured auto-trip idle timeout,
-     * archives the previous trip and starts a fresh trip while keeping Today's total intact.
-     */
     public synchronized boolean checkAutoNewTrip(long nowMs) {
         ensureCurrentDate();
         int timeoutMin = getAutoTripMinutes();
@@ -173,6 +297,10 @@ public final class TripStore {
     }
 
     public synchronized void addDistance(double deltaMeters, float speedKmh, long timestampMs) {
+        addDistance(deltaMeters, speedKmh, timestampMs, 0.0, 0.0);
+    }
+
+    public synchronized void addDistance(double deltaMeters, float speedKmh, long timestampMs, double lat, double lon) {
         ensureCurrentDate();
         double todayMeters = Double.longBitsToDouble(prefs.getLong(KEY_TODAY_METERS, 0L));
         double tripMeters = Double.longBitsToDouble(prefs.getLong(KEY_TRIP_METERS, 0L));
@@ -180,12 +308,43 @@ public final class TripStore {
         float todayMax = prefs.getFloat(KEY_TODAY_MAX_KMH, 0f);
         long tripStart = prefs.getLong(KEY_TRIP_START_MS, 0L);
 
+        double startLat = Double.longBitsToDouble(prefs.getLong(KEY_TRIP_START_LAT, 0L));
+        double startLon = Double.longBitsToDouble(prefs.getLong(KEY_TRIP_START_LON, 0L));
+        double endLat = Double.longBitsToDouble(prefs.getLong(KEY_TRIP_END_LAT, 0L));
+        double endLon = Double.longBitsToDouble(prefs.getLong(KEY_TRIP_END_LON, 0L));
+        String routeJson = prefs.getString(KEY_TRIP_ROUTE_JSON, "[]");
+        double lastRLat = Double.longBitsToDouble(prefs.getLong(KEY_LAST_ROUTE_LAT, 0L));
+        double lastRLon = Double.longBitsToDouble(prefs.getLong(KEY_LAST_ROUTE_LON, 0L));
+        long lastRMs = prefs.getLong(KEY_LAST_ROUTE_MS, 0L);
+
         if (tripMeters == 0.0 && tripStart == 0L) {
             tripStart = timestampMs;
         }
-        // Reset start time when the first real movement happens on an empty trip
         if (tripMeters < 5.0 && deltaMeters > 0.0) {
             tripStart = timestampMs;
+        }
+
+        boolean validCoord = isValidCoord(lat, lon);
+        if (validCoord) {
+            if (!isValidCoord(startLat, startLon)) {
+                startLat = lat;
+                startLon = lon;
+            }
+            endLat = lat;
+            endLon = lon;
+
+            boolean shouldSample = !isValidCoord(lastRLat, lastRLon);
+            if (!shouldSample) {
+                float[] out = new float[1];
+                Location.distanceBetween(lastRLat, lastRLon, lat, lon, out);
+                shouldSample = out[0] >= MIN_ROUTE_STEP_METERS || (timestampMs - lastRMs) >= MIN_ROUTE_STEP_MS;
+            }
+            if (shouldSample) {
+                routeJson = appendRoutePoint(routeJson, lat, lon);
+                lastRLat = lat;
+                lastRLon = lon;
+                lastRMs = timestampMs;
+            }
         }
 
         todayMeters += deltaMeters;
@@ -200,7 +359,41 @@ public final class TripStore {
                 .putFloat(KEY_TRIP_MAX_KMH, tripMax)
                 .putFloat(KEY_TODAY_MAX_KMH, todayMax)
                 .putLong(KEY_LAST_MOVE_MS, timestampMs)
+                .putLong(KEY_TRIP_START_LAT, Double.doubleToRawLongBits(startLat))
+                .putLong(KEY_TRIP_START_LON, Double.doubleToRawLongBits(startLon))
+                .putLong(KEY_TRIP_END_LAT, Double.doubleToRawLongBits(endLat))
+                .putLong(KEY_TRIP_END_LON, Double.doubleToRawLongBits(endLon))
+                .putString(KEY_TRIP_ROUTE_JSON, routeJson)
+                .putLong(KEY_LAST_ROUTE_LAT, Double.doubleToRawLongBits(lastRLat))
+                .putLong(KEY_LAST_ROUTE_LON, Double.doubleToRawLongBits(lastRLon))
+                .putLong(KEY_LAST_ROUTE_MS, lastRMs)
                 .apply();
+    }
+
+    private static boolean isValidCoord(double lat, double lon) {
+        return Math.abs(lat) <= 90.0 && Math.abs(lon) <= 180.0
+                && (Math.abs(lat) > 0.0001 || Math.abs(lon) > 0.0001);
+    }
+
+    private static String appendRoutePoint(String existingJson, double lat, double lon) {
+        try {
+            JSONArray arr = new JSONArray(existingJson != null ? existingJson : "[]");
+            if (arr.length() >= MAX_ROUTE_POINTS) {
+                // Downsample every 2nd point to stay compact for long highway trips
+                JSONArray compact = new JSONArray();
+                for (int i = 0; i < arr.length(); i += 2) {
+                    compact.put(arr.get(i));
+                }
+                arr = compact;
+            }
+            JSONArray pt = new JSONArray();
+            pt.put(Math.round(lat * 100000.0) / 100000.0);
+            pt.put(Math.round(lon * 100000.0) / 100000.0);
+            arr.put(pt);
+            return arr.toString();
+        } catch (JSONException e) {
+            return "[]";
+        }
     }
 
     public synchronized void startNewTrip() {
@@ -210,42 +403,89 @@ public final class TripStore {
 
     private void startNewTrip(long newStartMs, long previousEndMs) {
         ensureCurrentDate();
-        double tripMeters = Double.longBitsToDouble(prefs.getLong(KEY_TRIP_METERS, 0L));
+        String today = prefs.getString(KEY_DATE, todayDateString());
         int tripNumber = prefs.getInt(KEY_TRIP_NUMBER, 1);
-        long tripStart = prefs.getLong(KEY_TRIP_START_MS, previousEndMs);
-        float tripMax = prefs.getFloat(KEY_TRIP_MAX_KMH, 0f);
-
-        String tripsRaw = prefs.getString(KEY_COMPLETED_TRIPS, "[]");
+        double tripMeters = Double.longBitsToDouble(prefs.getLong(KEY_TRIP_METERS, 0L));
         if (tripMeters >= 10.0) {
-            try {
-                JSONArray arr = new JSONArray(tripsRaw);
-                JSONObject obj = new JSONObject();
-                obj.put("num", tripNumber);
-                obj.put("meters", tripMeters);
-                obj.put("startMs", tripStart);
-                obj.put("endMs", Math.max(tripStart, previousEndMs));
-                obj.put("maxKmh", tripMax);
-                arr.put(obj);
-                tripsRaw = arr.toString();
-                tripNumber += 1;
-            } catch (JSONException ignored) {
-            }
+            archiveActiveTrip(today, previousEndMs);
+            tripNumber += 1;
         }
-
         prefs.edit()
-                .putString(KEY_COMPLETED_TRIPS, tripsRaw)
+                .putString(KEY_TRIP_ID, newTripId(newStartMs, tripNumber))
                 .putInt(KEY_TRIP_NUMBER, tripNumber)
                 .putLong(KEY_TRIP_METERS, Double.doubleToRawLongBits(0.0))
                 .putLong(KEY_TRIP_START_MS, newStartMs)
                 .putFloat(KEY_TRIP_MAX_KMH, 0f)
                 .putLong(KEY_LAST_MOVE_MS, 0L)
+                .putLong(KEY_TRIP_START_LAT, 0L)
+                .putLong(KEY_TRIP_START_LON, 0L)
+                .putLong(KEY_TRIP_END_LAT, 0L)
+                .putLong(KEY_TRIP_END_LON, 0L)
+                .putString(KEY_TRIP_ROUTE_JSON, "[]")
+                .putLong(KEY_LAST_ROUTE_LAT, 0L)
+                .putLong(KEY_LAST_ROUTE_LON, 0L)
+                .putLong(KEY_LAST_ROUTE_MS, 0L)
                 .apply();
+    }
+
+    private void archiveActiveTrip(String dateStr, long endMsRaw) {
+        try {
+            int tripNumber = prefs.getInt(KEY_TRIP_NUMBER, 1);
+            double tripMeters = Double.longBitsToDouble(prefs.getLong(KEY_TRIP_METERS, 0L));
+            long tripStart = prefs.getLong(KEY_TRIP_START_MS, endMsRaw);
+            long tripEnd = Math.max(tripStart, endMsRaw);
+            float tripMax = prefs.getFloat(KEY_TRIP_MAX_KMH, 0f);
+            String tripId = prefs.getString(KEY_TRIP_ID, newTripId(tripStart, tripNumber));
+            double sLat = Double.longBitsToDouble(prefs.getLong(KEY_TRIP_START_LAT, 0L));
+            double sLon = Double.longBitsToDouble(prefs.getLong(KEY_TRIP_START_LON, 0L));
+            double eLat = Double.longBitsToDouble(prefs.getLong(KEY_TRIP_END_LAT, 0L));
+            double eLon = Double.longBitsToDouble(prefs.getLong(KEY_TRIP_END_LON, 0L));
+            String route = prefs.getString(KEY_TRIP_ROUTE_JSON, "[]");
+
+            JSONObject obj = new JSONObject();
+            obj.put("tripId", tripId);
+            obj.put("date", dateStr);
+            obj.put("title", defaultTripTitle(tripStart));
+            obj.put("num", tripNumber);
+            obj.put("meters", tripMeters);
+            obj.put("startMs", tripStart);
+            obj.put("endMs", tripEnd);
+            obj.put("maxKmh", tripMax);
+            obj.put("startLat", sLat);
+            obj.put("startLon", sLon);
+            obj.put("endLat", eLat);
+            obj.put("endLon", eLon);
+            obj.put("startName", "");
+            obj.put("endName", "");
+            obj.put("routeJson", route);
+            obj.put("synced", false);
+
+            JSONArray todayArr = new JSONArray(prefs.getString(KEY_COMPLETED_TRIPS, "[]"));
+            todayArr.put(obj);
+
+            JSONArray histArr = new JSONArray(prefs.getString(KEY_TRIP_HISTORY, "[]"));
+            histArr.put(obj);
+            while (histArr.length() > MAX_HISTORY_TRIPS) {
+                JSONArray trimmed = new JSONArray();
+                for (int i = 1; i < histArr.length(); i++) {
+                    trimmed.put(histArr.get(i));
+                }
+                histArr = trimmed;
+            }
+
+            prefs.edit()
+                    .putString(KEY_COMPLETED_TRIPS, todayArr.toString())
+                    .putString(KEY_TRIP_HISTORY, histArr.toString())
+                    .apply();
+        } catch (JSONException ignored) {
+        }
     }
 
     public synchronized void resetDay() {
         long now = System.currentTimeMillis();
         prefs.edit()
                 .putString(KEY_DATE, todayDateString())
+                .putString(KEY_TRIP_ID, newTripId(now, 1))
                 .putLong(KEY_TODAY_METERS, Double.doubleToRawLongBits(0.0))
                 .putLong(KEY_TRIP_METERS, Double.doubleToRawLongBits(0.0))
                 .putInt(KEY_TRIP_NUMBER, 1)
@@ -253,8 +493,71 @@ public final class TripStore {
                 .putFloat(KEY_TRIP_MAX_KMH, 0f)
                 .putFloat(KEY_TODAY_MAX_KMH, 0f)
                 .putLong(KEY_LAST_MOVE_MS, 0L)
+                .putLong(KEY_TRIP_START_LAT, 0L)
+                .putLong(KEY_TRIP_START_LON, 0L)
+                .putLong(KEY_TRIP_END_LAT, 0L)
+                .putLong(KEY_TRIP_END_LON, 0L)
+                .putString(KEY_TRIP_ROUTE_JSON, "[]")
+                .putLong(KEY_LAST_ROUTE_LAT, 0L)
+                .putLong(KEY_LAST_ROUTE_LON, 0L)
+                .putLong(KEY_LAST_ROUTE_MS, 0L)
                 .putString(KEY_COMPLETED_TRIPS, "[]")
                 .apply();
+    }
+
+    public synchronized List<TripRecord> getRecentHistory() {
+        return parseTrips(prefs.getString(KEY_TRIP_HISTORY, "[]"));
+    }
+
+    public synchronized List<TripRecord> getUnsyncedTrips(int maxCount) {
+        List<TripRecord> all = getRecentHistory();
+        List<TripRecord> out = new ArrayList<>();
+        for (TripRecord r : all) {
+            if (!r.synced && r.meters >= 10.0) {
+                out.add(r);
+                if (out.size() >= maxCount) break;
+            }
+        }
+        return out;
+    }
+
+    public synchronized int countUnsyncedTrips() {
+        int c = 0;
+        for (TripRecord r : getRecentHistory()) {
+            if (!r.synced && r.meters >= 10.0) c++;
+        }
+        return c;
+    }
+
+    public synchronized void markTripsSynced(List<CloudSyncManager.SyncAck> acks) {
+        if (acks == null || acks.isEmpty()) return;
+        updateArrayWithAcks(KEY_TRIP_HISTORY, acks);
+        updateArrayWithAcks(KEY_COMPLETED_TRIPS, acks);
+    }
+
+    private void updateArrayWithAcks(String key, List<CloudSyncManager.SyncAck> acks) {
+        try {
+            JSONArray arr = new JSONArray(prefs.getString(key, "[]"));
+            boolean changed = false;
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.getJSONObject(i);
+                String id = o.optString("tripId", "");
+                for (CloudSyncManager.SyncAck a : acks) {
+                    if (id.equals(a.tripId)) {
+                        o.put("synced", true);
+                        if (!a.startName.isEmpty()) o.put("startName", a.startName);
+                        if (!a.endName.isEmpty()) o.put("endName", a.endName);
+                        if (!a.title.isEmpty()) o.put("title", a.title);
+                        changed = true;
+                        break;
+                    }
+                }
+            }
+            if (changed) {
+                prefs.edit().putString(key, arr.toString()).apply();
+            }
+        } catch (JSONException ignored) {
+        }
     }
 
     private List<TripRecord> parseTrips(String json) {
@@ -263,18 +566,82 @@ public final class TripStore {
             JSONArray arr = new JSONArray(json);
             for (int i = 0; i < arr.length(); i++) {
                 JSONObject o = arr.getJSONObject(i);
+                long startMs = o.optLong("startMs", 0L);
+                int num = o.optInt("num", i + 1);
+                String tripId = o.optString("tripId", "");
+                if (tripId.isEmpty()) tripId = newTripId(startMs, num);
                 list.add(new TripRecord(
-                        o.optInt("num", i + 1),
+                        tripId,
+                        o.optString("date", todayDateString()),
+                        o.optString("title", defaultTripTitle(startMs)),
+                        num,
                         o.optDouble("meters", 0.0),
-                        o.optLong("startMs", 0L),
-                        o.optLong("endMs", 0L),
-                        (float) o.optDouble("maxKmh", 0.0)
+                        startMs,
+                        o.optLong("endMs", startMs),
+                        (float) o.optDouble("maxKmh", 0.0),
+                        o.optDouble("startLat", 0.0),
+                        o.optDouble("startLon", 0.0),
+                        o.optDouble("endLat", 0.0),
+                        o.optDouble("endLon", 0.0),
+                        o.optString("startName", ""),
+                        o.optString("endName", ""),
+                        o.optString("routeJson", "[]"),
+                        o.optBoolean("synced", false)
                 ));
             }
         } catch (JSONException ignored) {
         }
         return list;
     }
+
+    // --- Cloud Sync Pairing Preferences ---
+
+    public String getSyncServerUrl() {
+        return prefs.getString(KEY_SYNC_SERVER_URL, CloudSyncManager.DEFAULT_SERVER_URL);
+    }
+
+    public boolean isCloudPaired() {
+        String tok = prefs.getString(KEY_SYNC_DEVICE_TOKEN, "");
+        return tok != null && !tok.isEmpty();
+    }
+
+    public String getSyncDeviceId() {
+        return prefs.getString(KEY_SYNC_DEVICE_ID, "");
+    }
+
+    public String getSyncDeviceToken() {
+        return prefs.getString(KEY_SYNC_DEVICE_TOKEN, "");
+    }
+
+    public String getSyncAccountLabel() {
+        return prefs.getString(KEY_SYNC_ACCOUNT_LABEL, "");
+    }
+
+    public void setCloudPairing(String deviceId, String deviceToken, String accountLabel) {
+        prefs.edit()
+                .putString(KEY_SYNC_DEVICE_ID, deviceId)
+                .putString(KEY_SYNC_DEVICE_TOKEN, deviceToken)
+                .putString(KEY_SYNC_ACCOUNT_LABEL, accountLabel)
+                .apply();
+    }
+
+    public void clearCloudPairing() {
+        prefs.edit()
+                .remove(KEY_SYNC_DEVICE_ID)
+                .remove(KEY_SYNC_DEVICE_TOKEN)
+                .remove(KEY_SYNC_ACCOUNT_LABEL)
+                .apply();
+    }
+
+    public long getLastSyncMs() {
+        return prefs.getLong(KEY_SYNC_LAST_MS, 0L);
+    }
+
+    public void setLastSyncMs(long ms) {
+        prefs.edit().putLong(KEY_SYNC_LAST_MS, ms).apply();
+    }
+
+    // --- Existing Settings ---
 
     public boolean isUseMph() {
         return prefs.getBoolean(KEY_USE_MPH, false);

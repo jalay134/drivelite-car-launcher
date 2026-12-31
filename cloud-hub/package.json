@@ -1,0 +1,13 @@
+{
+  "name": "drivelite-cloud-hub",
+  "version": "1.0.0",
+  "description": "DriveLite Mobile Companion App (PWA) & Stereo Cloud Sync Hub backed by Firebase Auth and Firestore",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "firebase-admin": "^13.0.2"
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "projects": {
+    "default": "stellar-post-s6shk",
+    "production": "stellar-post-s6shk"
+  }
+}

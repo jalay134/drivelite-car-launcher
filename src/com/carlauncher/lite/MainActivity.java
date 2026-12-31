@@ -11,6 +11,7 @@ import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Rect;
+import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.location.LocationManager;
 import android.net.ConnectivityManager;
@@ -24,7 +25,10 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
 import android.speech.RecognizerIntent;
+import android.text.InputType;
 import android.text.format.DateFormat;
+import android.util.TypedValue;
+import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.LayoutInflater;
 import android.view.MotionEvent;
@@ -33,6 +37,7 @@ import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.AdapterView;
 import android.widget.BaseAdapter;
+import android.widget.EditText;
 import android.widget.GridView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -90,6 +95,18 @@ public class MainActivity extends Activity {
     private TextView tvTripUnit;
     private TextView tvTripSub;
     private TextView tvTripSummary;
+
+    // Live Trip Sync Status Bar & open Trip Log live refresh refs
+    private View barSyncStatus;
+    private TextView tvSyncBarText;
+    private TextView tvSyncBarPct;
+    private ProgressBar pbSyncBar;
+    private TextView dialogSyncText;
+    private TextView dialogSyncPct;
+    private ProgressBar dialogSyncPb;
+    private BaseAdapter openTripAdapter;
+    private List<TripStore.TripRecord> openTripItems;
+    private AlertDialog openTripDialog;
 
     private TextView subAa;
     private TextView subMaps;
@@ -196,6 +213,10 @@ public class MainActivity extends Activity {
             } else if (BixyService.ACTION_STATUS.equals(action)) {
                 refreshBixyUI();
                 handleBixyOverlayBroadcast(intent);
+            } else if (CloudSyncManager.ACTION_SYNC_PROGRESS.equals(action)) {
+                refreshSyncStatusBar();
+                refreshOdometerUI();
+                refreshOpenTripLogDialog();
             }
         }
     };
@@ -286,8 +307,9 @@ public class MainActivity extends Activity {
             pendingInstallAfterPerm = false;
             AppUpdater.launchInstaller(this);
         } else {
-            // Auto-check GitHub when stereo is on Wi-Fi (respects 30-min throttle)
+            // Auto-check GitHub & sync trips when stereo is on Wi-Fi (both throttled)
             checkForUpdates(false);
+            CloudSyncManager.syncTrips(this, false, null);
         }
     }
 
@@ -413,6 +435,18 @@ public class MainActivity extends Activity {
         tvTripUnit = findViewById(R.id.tv_trip_unit);
         tvTripSub = findViewById(R.id.tv_trip_sub);
         tvTripSummary = findViewById(R.id.tv_trip_summary);
+        barSyncStatus = findViewById(R.id.bar_sync_status);
+        tvSyncBarText = findViewById(R.id.tv_sync_bar_text);
+        tvSyncBarPct = findViewById(R.id.tv_sync_bar_pct);
+        pbSyncBar = findViewById(R.id.pb_sync_bar);
+        if (barSyncStatus != null) {
+            barSyncStatus.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    showTripLogDialog();
+                }
+            });
+        }
 
         subAa = findViewById(R.id.sub_android_auto);
         subMaps = findViewById(R.id.sub_maps);
@@ -1111,13 +1145,24 @@ public class MainActivity extends Activity {
 
         speedGauge.setSpeed(lastSpeedKmh, avgKmh, s.tripMaxKmh, mph, lastGpsLocked);
 
+        boolean paired = store.isCloudPaired();
         StringBuilder sb = new StringBuilder();
         for (TripStore.TripRecord r : s.completedTrips) {
             if (sb.length() > 0) sb.append("  •  ");
             float rAvg = TripStore.computeAvgKmh(r.meters, r.startMs, r.endMs);
+            String sym;
+            if (CloudSyncManager.isSyncing && r.tripId.equals(CloudSyncManager.currentTripId)) {
+                sym = " ↻";
+            } else if (r.synced) {
+                sym = " ✓";
+            } else if (paired) {
+                sym = " ⏳";
+            } else {
+                sym = "";
+            }
             sb.append("T").append(r.number).append(": ")
                     .append(TripStore.formatDistance(r.meters, mph)).append(" ").append(distUnit)
-                    .append(" (").append(TripStore.formatSpeed(rAvg, mph)).append(" avg)");
+                    .append(" (").append(TripStore.formatSpeed(rAvg, mph)).append(" avg)").append(sym);
         }
         if (sb.length() > 0) sb.append("  •  ");
         sb.append("T").append(s.tripNumber).append(": ")
@@ -1128,6 +1173,7 @@ public class MainActivity extends Activity {
             lastTripSummaryText = summary;
             tvTripSummary.setText(summary);
         }
+        refreshSyncStatusBar();
 
         if (tvNightStats != null && nightShowStats) {
             tvNightStats.setText(
@@ -1164,68 +1210,467 @@ public class MainActivity extends Activity {
                 .show();
     }
 
-    private void showTripLogDialog() {
+    private void refreshSyncStatusBar() {
+        if (barSyncStatus == null || tvSyncBarText == null || tvSyncBarPct == null || pbSyncBar == null) return;
         TripStore store = TripStore.get(this);
-        TripStore.Snapshot s = store.getSnapshot();
-        boolean mph = store.isUseMph();
-        long nowMs = System.currentTimeMillis();
-        String u = mph ? "mi" : "km";
-        String su = mph ? "mph" : "km/h";
-        SimpleDateFormat tf = new SimpleDateFormat("HH:mm", Locale.getDefault());
-
-        long totalElapsedMs = 0L;
-        for (TripStore.TripRecord r : s.completedTrips) {
-            if (r.endMs > r.startMs) totalElapsedMs += (r.endMs - r.startMs);
+        if (!store.isCloudPaired()) {
+            barSyncStatus.setVisibility(View.GONE);
+            return;
         }
-        if (s.tripMeters >= 20.0 && nowMs > s.tripStartMs) {
-            totalElapsedMs += (nowMs - s.tripStartMs);
+        int unsynced = store.countUnsyncedTrips();
+        long now = System.currentTimeMillis();
+        boolean showDoneFlash = CloudSyncManager.lastCompletedBannerMs > 0L
+                && (now - CloudSyncManager.lastCompletedBannerMs) < 5_000L;
+
+        if (CloudSyncManager.isSyncing) {
+            int pct = Math.max(0, Math.min(100, CloudSyncManager.progressPercent));
+            String label = CloudSyncManager.currentTripTitle.isEmpty()
+                    ? "↻ Syncing trips..."
+                    : "↻ Syncing " + CloudSyncManager.currentTripTitle
+                    + " (" + Math.min(CloudSyncManager.syncedInRun + 1, CloudSyncManager.totalInRun)
+                    + "/" + CloudSyncManager.totalInRun + ")";
+            barSyncStatus.setVisibility(View.VISIBLE);
+            tvSyncBarText.setText(label);
+            tvSyncBarText.setTextColor(0xFF38BDF8);
+            tvSyncBarPct.setText(pct + "%");
+            pbSyncBar.setProgress(pct);
+        } else if (showDoneFlash && unsynced == 0) {
+            barSyncStatus.setVisibility(View.VISIBLE);
+            tvSyncBarText.setText("✓ " + (CloudSyncManager.statusText.isEmpty() ? "All trips synced" : CloudSyncManager.statusText));
+            tvSyncBarText.setTextColor(0xFF4ADE80);
+            tvSyncBarPct.setText("100%");
+            pbSyncBar.setProgress(100);
+        } else if (unsynced > 0) {
+            barSyncStatus.setVisibility(View.VISIBLE);
+            tvSyncBarText.setText("⏳ " + unsynced + (unsynced == 1 ? " trip" : " trips") + " waiting to sync · Tap to sync");
+            tvSyncBarText.setTextColor(0xFFFBBF24);
+            int total = Math.max(unsynced, store.getRecentHistory().size());
+            int donePct = total > 0 ? Math.round(((total - unsynced) * 100f) / total) : 0;
+            tvSyncBarPct.setText(donePct + "%");
+            pbSyncBar.setProgress(donePct);
+        } else {
+            barSyncStatus.setVisibility(View.GONE);
         }
-        float todayAvgKmh = totalElapsedMs >= 10_000L
-                ? TripStore.computeAvgKmh(s.todayMeters, 1L, 1L + totalElapsedMs)
-                : 0f;
+    }
 
-        StringBuilder sb = new StringBuilder();
-        sb.append("Date: ").append(s.date).append("\n");
-        sb.append("Today Total: ").append(TripStore.formatDistance(s.todayMeters, mph)).append(" ").append(u)
-                .append("  ·  Avg ").append(TripStore.formatSpeed(todayAvgKmh, mph)).append(" ").append(su)
-                .append("  ·  Max ").append(TripStore.formatSpeed(s.todayMaxKmh, mph)).append(" ").append(su).append("\n");
-        sb.append("────────────────────────────\n");
-
-        for (TripStore.TripRecord r : s.completedTrips) {
-            String startStr = r.startMs > 0 ? tf.format(new Date(r.startMs)) : "--:--";
-            String endStr = r.endMs > 0 ? tf.format(new Date(r.endMs)) : "--:--";
-            float rAvg = TripStore.computeAvgKmh(r.meters, r.startMs, r.endMs);
-            sb.append("Trip ").append(r.number).append("   ")
-                    .append(TripStore.formatDistance(r.meters, mph)).append(" ").append(u)
-                    .append("   Avg ").append(TripStore.formatSpeed(rAvg, mph)).append(" ").append(su)
-                    .append("   (").append(startStr).append(" → ").append(endStr)
-                    .append(", max ").append(TripStore.formatSpeed(r.maxKmh, mph)).append(")\n");
+    private void refreshOpenTripLogDialog() {
+        if (openTripDialog == null || !openTripDialog.isShowing()) return;
+        TripStore store = TripStore.get(this);
+        if (openTripItems != null) {
+            // Reload sync status & cached street names from TripStore
+            TripStore.Snapshot s = store.getSnapshot();
+            openTripItems.clear();
+            openTripItems.add(store.getActiveTripRecord());
+            for (int i = s.completedTrips.size() - 1; i >= 0; i--) {
+                openTripItems.add(s.completedTrips.get(i));
+            }
         }
-        String curStart = s.tripStartMs > 0 ? tf.format(new Date(s.tripStartMs)) : "--:--";
-        float curAvg = TripStore.computeAvgKmh(s.tripMeters, s.tripStartMs, nowMs);
-        sb.append("Trip ").append(s.tripNumber).append("   ")
-                .append(TripStore.formatDistance(s.tripMeters, mph)).append(" ").append(u)
-                .append("   Avg ").append(TripStore.formatSpeed(curAvg, mph)).append(" ").append(su)
-                .append("   (").append(curStart).append(" → live, max ")
-                .append(TripStore.formatSpeed(s.tripMaxKmh, mph)).append(")");
+        if (openTripAdapter != null) {
+            openTripAdapter.notifyDataSetChanged();
+        }
+        updateDialogSyncHeader();
+    }
 
-        new AlertDialog.Builder(this, R.style.DarkDialogTheme)
-                .setTitle("Today's Trips")
-                .setMessage(sb.toString())
-                .setPositiveButton("New Trip", new DialogInterface.OnClickListener() {
+    private void updateDialogSyncHeader() {
+        if (dialogSyncText == null || dialogSyncPct == null || dialogSyncPb == null) return;
+        TripStore store = TripStore.get(this);
+        if (!store.isCloudPaired()) {
+            dialogSyncText.setText("• Not paired — tap Cloud Sync to link phone app");
+            dialogSyncText.setTextColor(0xFF94A3B8);
+            dialogSyncPct.setText("LOCAL");
+            dialogSyncPb.setProgress(0);
+            return;
+        }
+        int unsynced = store.countUnsyncedTrips();
+        if (CloudSyncManager.isSyncing) {
+            int pct = Math.max(0, Math.min(100, CloudSyncManager.progressPercent));
+            String lbl = CloudSyncManager.currentTripTitle.isEmpty()
+                    ? "↻ Syncing trips..."
+                    : "↻ Syncing " + CloudSyncManager.currentTripTitle
+                    + " (" + Math.min(CloudSyncManager.syncedInRun + 1, CloudSyncManager.totalInRun)
+                    + "/" + CloudSyncManager.totalInRun + ")";
+            dialogSyncText.setText(lbl);
+            dialogSyncText.setTextColor(0xFF38BDF8);
+            dialogSyncPct.setText(pct + "%");
+            dialogSyncPb.setProgress(pct);
+        } else if (unsynced == 0) {
+            dialogSyncText.setText("✓ All completed trips synced");
+            dialogSyncText.setTextColor(0xFF4ADE80);
+            dialogSyncPct.setText("100%");
+            dialogSyncPb.setProgress(100);
+        } else {
+            int total = Math.max(unsynced, store.getRecentHistory().size());
+            int donePct = total > 0 ? Math.round(((total - unsynced) * 100f) / total) : 0;
+            dialogSyncText.setText("⏳ " + unsynced + (unsynced == 1 ? " trip" : " trips") + " not synced yet");
+            dialogSyncText.setTextColor(0xFFFBBF24);
+            dialogSyncPct.setText(donePct + "%");
+            dialogSyncPb.setProgress(donePct);
+        }
+    }
+
+    private void showTripLogDialog() {
+        final TripStore store = TripStore.get(this);
+        final TripStore.Snapshot s = store.getSnapshot();
+        final boolean mph = store.isUseMph();
+        final long nowMs = System.currentTimeMillis();
+        final String u = mph ? "mi" : "km";
+        final String su = mph ? "mph" : "km/h";
+        final SimpleDateFormat tf = new SimpleDateFormat("hh:mm a", Locale.getDefault());
+
+        final List<TripStore.TripRecord> items = new ArrayList<>();
+        items.add(store.getActiveTripRecord());
+        for (int i = s.completedTrips.size() - 1; i >= 0; i--) {
+            items.add(s.completedTrips.get(i));
+        }
+        openTripItems = items;
+
+        LinearLayout container = new LinearLayout(this);
+        container.setOrientation(LinearLayout.VERTICAL);
+        container.setPadding(dp(16), dp(8), dp(16), dp(4));
+
+        // Live Sync Status Bar inside Trip Log dialog
+        LinearLayout syncBox = new LinearLayout(this);
+        syncBox.setOrientation(LinearLayout.VERTICAL);
+        syncBox.setPadding(dp(12), dp(9), dp(12), dp(9));
+        GradientDrawable syncBg = new GradientDrawable();
+        syncBg.setColor(0xFF0F172A);
+        syncBg.setCornerRadius(dp(10));
+        syncBox.setBackground(syncBg);
+
+        LinearLayout syncRow = new LinearLayout(this);
+        syncRow.setOrientation(LinearLayout.HORIZONTAL);
+        syncRow.setGravity(Gravity.CENTER_VERTICAL);
+        dialogSyncText = new TextView(this);
+        dialogSyncText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        dialogSyncText.setTypeface(Typeface.DEFAULT_BOLD);
+        dialogSyncText.setSingleLine(true);
+        syncRow.addView(dialogSyncText, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        dialogSyncPct = new TextView(this);
+        dialogSyncPct.setTextColor(Color.WHITE);
+        dialogSyncPct.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        dialogSyncPct.setTypeface(Typeface.DEFAULT_BOLD);
+        LinearLayout.LayoutParams pctLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        pctLp.leftMargin = dp(8);
+        syncRow.addView(dialogSyncPct, pctLp);
+        syncBox.addView(syncRow);
+
+        dialogSyncPb = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        dialogSyncPb.setMax(100);
+        LinearLayout.LayoutParams pbLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(6));
+        pbLp.topMargin = dp(6);
+        syncBox.addView(dialogSyncPb, pbLp);
+        container.addView(syncBox);
+        updateDialogSyncHeader();
+
+        // Custom ListView with crisp colored sync symbol pill next to every trip
+        android.widget.ListView listView = new android.widget.ListView(this);
+        listView.setDividerHeight(dp(1));
+        LinearLayout.LayoutParams lvLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(260));
+        lvLp.topMargin = dp(8);
+        container.addView(listView, lvLp);
+
+        openTripAdapter = new BaseAdapter() {
+            @Override public int getCount() { return items.size(); }
+            @Override public Object getItem(int pos) { return items.get(pos); }
+            @Override public long getItemId(int pos) { return pos; }
+
+            @Override
+            public View getView(int pos, View convertView, ViewGroup parent) {
+                TripStore.TripRecord r = items.get(pos);
+                boolean isLive = (pos == 0);
+                boolean isCurSyncing = CloudSyncManager.isSyncing && r.tripId.equals(CloudSyncManager.currentTripId);
+                boolean paired = store.isCloudPaired();
+
+                LinearLayout row = new LinearLayout(MainActivity.this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(dp(4), dp(10), dp(4), dp(10));
+
+                LinearLayout left = new LinearLayout(MainActivity.this);
+                left.setOrientation(LinearLayout.VERTICAL);
+
+                float avg = TripStore.computeAvgKmh(r.meters, r.startMs, isLive ? nowMs : r.endMs);
+                TextView tvLine1 = new TextView(MainActivity.this);
+                tvLine1.setText(r.title + " · " + TripStore.formatDistance(r.meters, mph) + " " + u
+                        + " · Avg " + TripStore.formatSpeed(avg, mph) + " " + su);
+                tvLine1.setTextColor(0xFFF8FAFC);
+                tvLine1.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+                tvLine1.setTypeface(Typeface.DEFAULT_BOLD);
+                left.addView(tvLine1);
+
+                String st = r.startMs > 0 ? tf.format(new Date(r.startMs)) : "--:--";
+                String endStr = isLive ? "live" : tf.format(new Date(r.endMs));
+                String sub = st + " → " + endStr + " · Max " + TripStore.formatSpeed(r.maxKmh, mph) + " " + su;
+                if (!r.startName.isEmpty() && !r.endName.isEmpty()) {
+                    sub += "\n" + r.startName + " → " + r.endName;
+                }
+                TextView tvLine2 = new TextView(MainActivity.this);
+                tvLine2.setText(sub);
+                tvLine2.setTextColor(0xFF94A3B8);
+                tvLine2.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+                left.addView(tvLine2);
+                row.addView(left, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+                // Sync status symbol pill right next to the trip
+                TextView pill = new TextView(MainActivity.this);
+                String pillTxt;
+                int pillColor;
+                int pillBg;
+                if (isLive) {
+                    pillTxt = "● LIVE";
+                    pillColor = 0xFF38BDF8;
+                    pillBg = 0x2238BDF8;
+                } else if (isCurSyncing) {
+                    pillTxt = "↻ " + CloudSyncManager.progressPercent + "%";
+                    pillColor = 0xFF38BDF8;
+                    pillBg = 0x2838BDF8;
+                } else if (r.synced) {
+                    pillTxt = "✓ SYNCED";
+                    pillColor = 0xFF4ADE80;
+                    pillBg = 0x2222C55E;
+                } else if (paired) {
+                    pillTxt = "⏳ PENDING";
+                    pillColor = 0xFFFBBF24;
+                    pillBg = 0x22F59E0B;
+                } else {
+                    pillTxt = "• LOCAL";
+                    pillColor = 0xFF94A3B8;
+                    pillBg = 0x2264748B;
+                }
+                pill.setText(pillTxt);
+                pill.setTextColor(pillColor);
+                pill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+                pill.setTypeface(Typeface.DEFAULT_BOLD);
+                pill.setPadding(dp(8), dp(4), dp(8), dp(4));
+                GradientDrawable pbg = new GradientDrawable();
+                pbg.setColor(pillBg);
+                pbg.setCornerRadius(dp(999));
+                pill.setBackground(pbg);
+                LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                pLp.leftMargin = dp(8);
+                row.addView(pill, pLp);
+
+                return row;
+            }
+        };
+        listView.setAdapter(openTripAdapter);
+        listView.setOnItemClickListener(new AdapterView.OnItemClickListener() {
+            @Override
+            public void onItemClick(AdapterView<?> parent, View view, int pos, long id) {
+                if (pos >= 0 && pos < items.size()) {
+                    showTripDetailDialog(items.get(pos), pos == 0);
+                }
+            }
+        });
+
+        String title = "Trips (" + TripStore.formatDistance(s.todayMeters, mph) + " " + u + " today)";
+        openTripDialog = new AlertDialog.Builder(this, R.style.DarkDialogTheme)
+                .setTitle(title)
+                .setView(container)
+                .setPositiveButton("Sync Now", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        if (store.isCloudPaired()) {
+                            syncNowWithToast();
+                        } else {
+                            showCloudSyncDialog();
+                        }
+                    }
+                })
+                .setNeutralButton("New Trip", new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
                         promptNewTrip();
                     }
                 })
-                .setNeutralButton("Reset Day", new DialogInterface.OnClickListener() {
+                .setNegativeButton("Close", null)
+                .create();
+        openTripDialog.setOnDismissListener(new DialogInterface.OnDismissListener() {
+            @Override
+            public void onDismiss(DialogInterface dialog) {
+                openTripDialog = null;
+                openTripAdapter = null;
+                openTripItems = null;
+                dialogSyncText = null;
+                dialogSyncPct = null;
+                dialogSyncPb = null;
+            }
+        });
+        openTripDialog.show();
+    }
+
+    private void showTripDetailDialog(TripStore.TripRecord r, boolean isLive) {
+        TripStore store = TripStore.get(this);
+        boolean mph = store.isUseMph();
+        String u = mph ? "mi" : "km";
+        String su = mph ? "mph" : "km/h";
+        long endMs = isLive ? Math.max(r.startMs, System.currentTimeMillis()) : r.endMs;
+        float avgKmh = TripStore.computeAvgKmh(r.meters, r.startMs, endMs);
+        long mins = Math.max(0L, (endMs - r.startMs) / 60_000L);
+        String dur = mins >= 60 ? (mins / 60) + "h " + (mins % 60) + "m" : mins + " min";
+        SimpleDateFormat df = new SimpleDateFormat("EEE, d MMM · hh:mm a", Locale.getDefault());
+        SimpleDateFormat tf = new SimpleDateFormat("hh:mm a", Locale.getDefault());
+
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(dp(18), dp(10), dp(18), dp(12));
+        scroll.addView(body);
+
+        // Offline route map preview card
+        TripRouteView routeView = new TripRouteView(this);
+        routeView.setRouteData(r.startLat, r.startLon, r.endLat, r.endLon, r.routeJson);
+        LinearLayout.LayoutParams mapLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(165));
+        mapLp.bottomMargin = dp(14);
+        body.addView(routeView, mapLp);
+
+        TextView tvSub = new TextView(this);
+        boolean isCurSyncing = CloudSyncManager.isSyncing && r.tripId.equals(CloudSyncManager.currentTripId);
+        String syncBadge;
+        int badgeColor;
+        if (isLive) {
+            syncBadge = "● LIVE";
+            badgeColor = 0xFF38BDF8;
+        } else if (isCurSyncing) {
+            syncBadge = "↻ SYNCING " + CloudSyncManager.progressPercent + "%";
+            badgeColor = 0xFF38BDF8;
+        } else if (r.synced) {
+            syncBadge = "✓ SYNCED";
+            badgeColor = 0xFF4ADE80;
+        } else if (store.isCloudPaired()) {
+            syncBadge = "⏳ PENDING WI-FI";
+            badgeColor = 0xFFFBBF24;
+        } else {
+            syncBadge = "• LOCAL ONLY";
+            badgeColor = 0xFF94A3B8;
+        }
+        tvSub.setText(df.format(new Date(r.startMs)) + "   ·   " + syncBadge);
+        tvSub.setTextColor(badgeColor);
+        tvSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        tvSub.setTypeface(Typeface.DEFAULT_BOLD);
+        body.addView(tvSub);
+
+        // Start -> End timeline
+        String startText = !r.startName.isEmpty() ? r.startName : formatCoordFallback(r.startLat, r.startLon, "Waiting for GPS start fix");
+        String endText = !r.endName.isEmpty() ? r.endName : formatCoordFallback(r.endLat, r.endLon, isLive ? "Recording live..." : "Waiting for GPS end fix");
+        body.addView(buildRouteStopRow(0xFF22C55E, startText, tf.format(new Date(r.startMs)), true));
+        body.addView(buildRouteStopRow(0xFFEF4444, endText, isLive ? "Live" : tf.format(new Date(endMs)), false));
+
+        // Stats row: Distance | Avg Speed | Max Speed | Duration
+        LinearLayout stats = new LinearLayout(this);
+        stats.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        stLp.topMargin = dp(14);
+        stats.addView(buildMiniStatBox("DISTANCE", TripStore.formatDistance(r.meters, mph) + " " + u, 0xFF38BDF8));
+        stats.addView(buildMiniStatBox("AVG SPEED", TripStore.formatSpeed(avgKmh, mph) + " " + su, 0xFFF8FAFC));
+        stats.addView(buildMiniStatBox("MAX", TripStore.formatSpeed(r.maxKmh, mph) + " " + su, 0xFFF8FAFC));
+        stats.addView(buildMiniStatBox("TIME", dur, 0xFF94A3B8));
+        body.addView(stats, stLp);
+
+        if (!r.synced && !isLive && store.isCloudPaired()) {
+            TextView tvHint = new TextView(this);
+            tvHint.setText("Street names auto-fill once your stereo syncs over Wi-Fi.");
+            tvHint.setTextColor(0xFF64748B);
+            tvHint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+            LinearLayout.LayoutParams hLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            hLp.topMargin = dp(10);
+            body.addView(tvHint, hLp);
+        }
+
+        new AlertDialog.Builder(this, R.style.DarkDialogTheme)
+                .setTitle(r.title)
+                .setView(scroll)
+                .setPositiveButton("Close", null)
+                .setNeutralButton(isLive ? "End & New Trip" : "Sync Now", new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
-                        confirmResetDay();
+                        if (isLive) {
+                            promptNewTrip();
+                        } else {
+                            syncNowWithToast();
+                        }
                     }
                 })
-                .setNegativeButton("Close", null)
                 .show();
+    }
+
+    private View buildRouteStopRow(int dotColor, String place, String timeStr, boolean topPad) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(topPad ? 12 : 8);
+        row.setLayoutParams(lp);
+
+        View dot = new View(this);
+        GradientDrawable gd = new GradientDrawable();
+        gd.setShape(GradientDrawable.OVAL);
+        gd.setColor(dotColor);
+        gd.setStroke(dp(2), Color.WHITE);
+        dot.setBackground(gd);
+        LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(dp(12), dp(12));
+        dLp.rightMargin = dp(10);
+        row.addView(dot, dLp);
+
+        LinearLayout textCol = new LinearLayout(this);
+        textCol.setOrientation(LinearLayout.VERTICAL);
+        TextView tvPlace = new TextView(this);
+        tvPlace.setText(place);
+        tvPlace.setTextColor(0xFFF1F5F9);
+        tvPlace.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        tvPlace.setTypeface(Typeface.DEFAULT_BOLD);
+        TextView tvTime = new TextView(this);
+        tvTime.setText(timeStr);
+        tvTime.setTextColor(0xFF64748B);
+        tvTime.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        textCol.addView(tvPlace);
+        textCol.addView(tvTime);
+        row.addView(textCol);
+        return row;
+    }
+
+    private View buildMiniStatBox(String label, String value, int valColor) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER);
+        box.setPadding(dp(4), dp(10), dp(4), dp(10));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(0xFF0F172A);
+        bg.setCornerRadius(dp(10));
+        box.setBackground(bg);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        lp.leftMargin = dp(3);
+        lp.rightMargin = dp(3);
+        box.setLayoutParams(lp);
+
+        TextView tvVal = new TextView(this);
+        tvVal.setText(value);
+        tvVal.setTextColor(valColor);
+        tvVal.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        tvVal.setTypeface(Typeface.DEFAULT_BOLD);
+        tvVal.setGravity(Gravity.CENTER);
+        TextView tvLbl = new TextView(this);
+        tvLbl.setText(label);
+        tvLbl.setTextColor(0xFF64748B);
+        tvLbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f);
+        tvLbl.setGravity(Gravity.CENTER);
+        box.addView(tvVal);
+        box.addView(tvLbl);
+        return box;
+    }
+
+    private static String formatCoordFallback(double lat, double lon, String emptyMsg) {
+        if (Math.abs(lat) < 0.0001 && Math.abs(lon) < 0.0001) return emptyMsg;
+        return String.format(Locale.US, "%.4f, %.4f", lat, lon);
     }
 
     private void confirmResetDay() {
@@ -1551,8 +1996,12 @@ public class MainActivity extends Activity {
         boolean overlayOk = TapWakeOverlay.canDrawOverlays(this);
         String tapWakeTxt = !tapWake ? "OFF"
                 : (overlayOk ? "ON (Any App + Power)" : "ON (Grant Overlay for AA/Power)");
+        String syncTxt = store.isCloudPaired()
+                ? "Linked (" + store.getSyncAccountLabel() + ")"
+                : "Not paired (Tap to link)";
 
         String[] items = {
+                "Cloud Sync & Phone App: " + syncTxt,
                 "Check for Updates (v" + AppUpdater.getCurrentVersion(this) + ")",
                 "Bixy Voice Assistant: " + (store.isBixyEnabled() ? "ON" : "OFF"),
                 "All Apps Drawer",
@@ -1573,30 +2022,152 @@ public class MainActivity extends Activity {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
                         switch (which) {
-                            case 0: checkForUpdates(true); break;
-                            case 1: showBixyDialog(); break;
-                            case 2: openAppsDrawer(); break;
-                            case 3: enterClockMode(); break;
-                            case 4: toggleTapToWake(); break;
-                            case 5:
+                            case 0: showCloudSyncDialog(); break;
+                            case 1: checkForUpdates(true); break;
+                            case 2: showBixyDialog(); break;
+                            case 3: openAppsDrawer(); break;
+                            case 4: enterClockMode(); break;
+                            case 5: toggleTapToWake(); break;
+                            case 6:
                                 store.setHideStatusBar(!store.isHideStatusBar());
                                 applySystemBarMode();
                                 break;
-                            case 6:
+                            case 7:
                                 store.setUseMph(!store.isUseMph());
                                 refreshGpsUI();
                                 refreshOdometerUI();
                                 break;
-                            case 7: showAutoTripPicker(); break;
-                            case 8: showSwcDialog(); break;
-                            case 9: openHomeChooser(); break;
-                            case 10: confirmResetDay(); break;
-                            case 11: AppLauncher.launchTile(MainActivity.this, AppLauncher.TILE_SETTINGS); break;
+                            case 8: showAutoTripPicker(); break;
+                            case 9: showSwcDialog(); break;
+                            case 10: openHomeChooser(); break;
+                            case 11: confirmResetDay(); break;
+                            case 12: AppLauncher.launchTile(MainActivity.this, AppLauncher.TILE_SETTINGS); break;
                         }
                     }
                 })
                 .setNegativeButton("Close", null)
                 .show();
+    }
+
+    private void showCloudSyncDialog() {
+        final TripStore store = TripStore.get(this);
+        boolean paired = store.isCloudPaired();
+        int unsynced = store.countUnsyncedTrips();
+        String lastSyncStr = store.getLastSyncMs() > 0L
+                ? new SimpleDateFormat("d MMM, hh:mm a", Locale.getDefault()).format(new Date(store.getLastSyncMs()))
+                : "Never";
+
+        if (!paired) {
+            String[] opts = {
+                    "Enter 6-Digit Pairing Code",
+                    "How to Get DriveLite Mobile App"
+            };
+            new AlertDialog.Builder(this, R.style.DarkDialogTheme)
+                    .setTitle("Cloud Sync & Phone App")
+                    .setItems(opts, new DialogInterface.OnClickListener() {
+                        @Override
+                        public void onClick(DialogInterface dialog, int which) {
+                            if (which == 0) {
+                                showPairCodeDialog();
+                            } else {
+                                new AlertDialog.Builder(MainActivity.this, R.style.DarkDialogTheme)
+                                        .setTitle("DriveLite Mobile App")
+                                        .setMessage("On your phone, open:\n"
+                                                + CloudSyncManager.DEFAULT_SERVER_URL
+                                                + "\n\n1. Sign in with Google.\n"
+                                                + "2. Open the Pair Stereo tab to get a 6-digit code.\n"
+                                                + "3. Enter that code here once.\n\n"
+                                                + "All trips sync automatically whenever this stereo connects to Wi-Fi!")
+                                        .setPositiveButton("Enter Code", new DialogInterface.OnClickListener() {
+                                            @Override
+                                            public void onClick(DialogInterface d, int w) {
+                                                showPairCodeDialog();
+                                            }
+                                        })
+                                        .setNegativeButton("Close", null)
+                                        .show();
+                            }
+                        }
+                    })
+                    .setNegativeButton("Close", null)
+                    .show();
+        } else {
+            String[] opts = {
+                    "Sync Trips Now (" + unsynced + " pending)",
+                    "Status: " + store.getSyncAccountLabel() + " · Last: " + lastSyncStr,
+                    "Pair Different Account",
+                    "Unlink This Stereo"
+            };
+            new AlertDialog.Builder(this, R.style.DarkDialogTheme)
+                    .setTitle("Cloud Sync · Linked")
+                    .setItems(opts, new DialogInterface.OnClickListener() {
+                        @Override
+                        public void onClick(DialogInterface dialog, int which) {
+                            if (which == 0) {
+                                syncNowWithToast();
+                            } else if (which == 2) {
+                                showPairCodeDialog();
+                            } else if (which == 3) {
+                                store.clearCloudPairing();
+                                Toast.makeText(MainActivity.this, "Stereo unlinked. Trips stay saved locally.", Toast.LENGTH_SHORT).show();
+                            }
+                        }
+                    })
+                    .setNegativeButton("Close", null)
+                    .show();
+        }
+    }
+
+    private void showPairCodeDialog() {
+        final EditText input = new EditText(this);
+        input.setHint("6-digit code (e.g. 482910)");
+        input.setInputType(InputType.TYPE_CLASS_NUMBER);
+        input.setTextColor(Color.WHITE);
+        input.setHintTextColor(0xFF64748B);
+        input.setGravity(Gravity.CENTER);
+        input.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f);
+        input.setPadding(dp(16), dp(16), dp(16), dp(16));
+
+        new AlertDialog.Builder(this, R.style.DarkDialogTheme)
+                .setTitle("Pair with DriveLite Mobile")
+                .setMessage("Enter the 6-digit code from the Pair Stereo tab in your phone app:")
+                .setView(input)
+                .setPositiveButton("Link Stereo", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        String code = input.getText().toString().trim();
+                        Toast.makeText(MainActivity.this, "Linking stereo...", Toast.LENGTH_SHORT).show();
+                        CloudSyncManager.pairWithCode(MainActivity.this, code, new CloudSyncManager.PairCallback() {
+                            @Override
+                            public void onSuccess(String accountLabel) {
+                                Toast.makeText(MainActivity.this,
+                                        "Linked to " + accountLabel + "! Syncing trips over Wi-Fi.",
+                                        Toast.LENGTH_LONG).show();
+                            }
+
+                            @Override
+                            public void onError(String message) {
+                                new AlertDialog.Builder(MainActivity.this, R.style.DarkDialogTheme)
+                                        .setTitle("Pairing Failed")
+                                        .setMessage(message)
+                                        .setPositiveButton("OK", null)
+                                        .show();
+                            }
+                        });
+                    }
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void syncNowWithToast() {
+        Toast.makeText(this, "Syncing trips...", Toast.LENGTH_SHORT).show();
+        CloudSyncManager.syncTrips(this, true, new CloudSyncManager.SyncCallback() {
+            @Override
+            public void onResult(int syncedCount, String message) {
+                Toast.makeText(MainActivity.this, message, Toast.LENGTH_LONG).show();
+            }
+        });
     }
 
     private void toggleTapToWake() {
@@ -1819,6 +2390,7 @@ public class MainActivity extends Activity {
         IntentFilter filter = new IntentFilter();
         filter.addAction(GpsTrackerService.ACTION_GPS_UPDATE);
         filter.addAction(BixyService.ACTION_STATUS);
+        filter.addAction(CloudSyncManager.ACTION_SYNC_PROGRESS);
         if (Build.VERSION.SDK_INT >= 33) {
             registerReceiver(gpsReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
         } else {
@@ -1853,6 +2425,7 @@ public class MainActivity extends Activity {
                         public void run() {
                             if (!isFinishing() && !isDestroyed()) {
                                 checkForUpdates(false);
+                                CloudSyncManager.syncTrips(MainActivity.this, false, null);
                             }
                         }
                     }, 1_500L);

@@ -1,0 +1,18 @@
+{
+  "name": "DriveLite Mobile",
+  "short_name": "DriveLite",
+  "description": "View your synced car stereo trips, routes, start/end locations, and average speeds anywhere.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#070B12",
+  "theme_color": "#0B1120",
+  "orientation": "portrait-primary",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

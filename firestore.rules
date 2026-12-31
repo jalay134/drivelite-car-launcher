@@ -1,0 +1,165 @@
+rules_version = '2';
+
+// Assumed Data Model:
+//   /users/{userId} (ID: Firebase Auth UID)
+//     -> uid (string, immutable == userId), displayName (string <= 100), email (string <= 320), photoURL (string <= 2048, optional), updatedAt (timestamp)
+//   /users/{userId}/trips/{tripId} (ID: tripId)
+//     -> tripId, ownerId (immutable == userId), tripNumber (number >= 1), date (YYYY-MM-DD), title (string <= 80),
+//        meters (0..5000000), startMs/endMs (number >= 0), avgKmh (0..300), maxKmh (0..350),
+//        startLat/endLat (-90..90), startLon/endLon (-180..180),
+//        startName/endName (string <= 180), routeJson (string <= 20000),
+//        deviceId (string <= 80, immutable), deviceName (string <= 80), syncedAt (timestamp)
+//   /users/{userId}/places/{placeId}
+//     -> ownerId (immutable == userId), label (string <= 40), lat (-90..90), lon (-180..180), address (string <= 180), createdAt (timestamp)
+//   /users/{userId}/devices/{deviceId}
+//     -> Server Admin SDK writes only; owner can read/list/delete to revoke paired stereos.
+//   /device_tokens/{tokenHash} -> Server Admin SDK only (denied to all clients).
+//   /pair_codes/{code} -> Server Admin SDK only (denied to all clients).
+//
+// Access Matrix:
+//   /users/{userId}                    -> get, delete: owner; create: owner (uid == userId); update: owner (uid immutable)
+//   /users/{userId}/trips/{tripId}     -> get, list, delete: owner; create: owner (ownerId == userId); update: owner (title, startName, endName only)
+//   /users/{userId}/places/{placeId}   -> get, list, delete: owner; create: owner (ownerId == userId); update: owner (ownerId/createdAt immutable)
+//   /users/{userId}/devices/{deviceId} -> get, list, delete: owner; create, update: denied (server only)
+//   /device_tokens/{tokenHash}         -> denied (server only)
+//   /pair_codes/{code}                 -> denied (server only)
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidEmail(email) {
+      return email is string
+        && email.size() <= 320
+        && email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+[.][a-zA-Z]{2,}$");
+    }
+
+    function isValidPhotoUrl(url) {
+      return url is string
+        && url.size() <= 2048
+        && (url == "" || url.matches("^https://.*"));
+    }
+
+    function isValidLat(v) {
+      return v is number && v >= -90 && v <= 90;
+    }
+
+    function isValidLon(v) {
+      return v is number && v >= -180 && v <= 180;
+    }
+
+    function isValidUser(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'photoURL', 'updatedAt'])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128
+        && data.displayName is string && data.displayName.size() <= 100
+        && isValidEmail(data.email)
+        && isValidPhotoUrl(data.get('photoURL', ''))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTrip(data) {
+      return data.keys().hasAll([
+          'tripId', 'ownerId', 'tripNumber', 'date', 'title',
+          'meters', 'startMs', 'endMs', 'avgKmh', 'maxKmh',
+          'startLat', 'startLon', 'endLat', 'endLon',
+          'startName', 'endName', 'routeJson',
+          'deviceId', 'deviceName', 'syncedAt'
+        ])
+        && data.keys().hasOnly([
+          'tripId', 'ownerId', 'tripNumber', 'date', 'title',
+          'meters', 'startMs', 'endMs', 'avgKmh', 'maxKmh',
+          'startLat', 'startLon', 'endLat', 'endLon',
+          'startName', 'endName', 'routeJson',
+          'deviceId', 'deviceName', 'syncedAt'
+        ])
+        && data.tripId is string && data.tripId.size() >= 1 && data.tripId.size() <= 80
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.tripNumber is number && data.tripNumber >= 1 && data.tripNumber <= 100000
+        && data.date is string && data.date.size() <= 12 && data.date.matches("^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 80
+        && data.meters is number && data.meters >= 0 && data.meters <= 5000000
+        && data.startMs is number && data.startMs >= 0
+        && data.endMs is number && data.endMs >= 0
+        && data.avgKmh is number && data.avgKmh >= 0 && data.avgKmh <= 300
+        && data.maxKmh is number && data.maxKmh >= 0 && data.maxKmh <= 350
+        && isValidLat(data.startLat) && isValidLon(data.startLon)
+        && isValidLat(data.endLat) && isValidLon(data.endLon)
+        && data.startName is string && data.startName.size() <= 180
+        && data.endName is string && data.endName.size() <= 180
+        && data.routeJson is string && data.routeJson.size() <= 20000
+        && data.deviceId is string && data.deviceId.size() >= 1 && data.deviceId.size() <= 80
+        && data.deviceName is string && data.deviceName.size() <= 80
+        && data.syncedAt is timestamp;
+    }
+
+    function isValidPlace(data) {
+      return data.keys().hasAll(['ownerId', 'label', 'lat', 'lon', 'address', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'label', 'lat', 'lon', 'address', 'createdAt'])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.label is string && data.label.size() >= 1 && data.label.size() <= 40
+        && isValidLat(data.lat) && isValidLon(data.lon)
+        && data.address is string && data.address.size() <= 180
+        && data.createdAt is timestamp;
+    }
+
+    match /users/{userId} {
+      allow get, delete: if isOwner(userId);
+      allow create: if isOwner(userId)
+        && request.resource.data.uid == userId
+        && isValidUser(request.resource.data);
+      allow update: if isOwner(userId)
+        && isValidUser(request.resource.data)
+        && areImmutableFieldsUnchanged(['uid']);
+
+      match /trips/{tripId} {
+        allow get, list, delete: if isOwner(userId);
+        allow create: if isOwner(userId)
+          && request.resource.data.ownerId == userId
+          && request.resource.data.tripId == tripId
+          && isValidTrip(request.resource.data);
+        allow update: if isOwner(userId)
+          && isValidTrip(request.resource.data)
+          && areImmutableFieldsUnchanged(['tripId', 'ownerId', 'deviceId', 'syncedAt'])
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title', 'startName', 'endName']);
+      }
+
+      match /places/{placeId} {
+        allow get, list, delete: if isOwner(userId);
+        allow create: if isOwner(userId)
+          && request.resource.data.ownerId == userId
+          && isValidPlace(request.resource.data);
+        allow update: if isOwner(userId)
+          && isValidPlace(request.resource.data)
+          && areImmutableFieldsUnchanged(['ownerId', 'createdAt']);
+      }
+
+      match /devices/{deviceId} {
+        allow get, list, delete: if isOwner(userId);
+        allow create, update: if false;
+      }
+    }
+
+    match /device_tokens/{tokenHash} {
+      allow read, write: if false;
+    }
+
+    match /pair_codes/{code} {
+      allow read, write: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

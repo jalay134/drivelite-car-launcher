@@ -26,6 +26,11 @@ An ultra-lightweight (~105 KB), zero-dependency Android home screen launcher bui
   - Pitch-black `#000000` dimmed clock (`DIM: ULTRA` / `DIM: LOW`) with burn-in pixel shift and optional whisper-dim trip stats
   - **Instant 1-Tap Wake (`ACTION_DOWN`)** anywhere on the screen — no need to reach for Power or Volume buttons while driving
   - Optional system-wide **1-Tap Wake Standby** (default ON when overlay permission is granted): pressing Power or screen timeout drops into a pitch-black min-brightness overlay so a single tap wakes back into **Android Auto / Maps / Music / DriveLite** (press Power a second time to truly sleep; respects shutdown / `ACC_OFF`)
+- **Trip Details with Route Path, Start/End Locations & Companion Mobile App (v1.4.0)**
+  - Stereo records **start/end GPS coords**, sampled route breadcrumbs, auto title (`Morning/Afternoon/Evening/Night Drive`), **distance**, **avg/max speed**, and **duration** — 100% offline
+  - Tapping any trip shows a dark **Trip Details** view with an offline route polyline preview (`TripRouteView`), green start pin → red end pin timeline, and cached street names
+  - **Free Firebase Auth (Google Sign-In) + Firestore Cloud Sync:** Pair once with a **6-digit code** (no passwords on the dash). Whenever the stereo joins Wi-Fi, trips sync automatically to your phone with auto-resolved street names (OpenStreetMap Nominatim + Home/Office nicknames)
+  - **DriveLite Mobile Companion App:** Live interactive map app at `https://drivelite-hub-811671792267.asia-southeast1.run.app` (installable PWA) + lightweight **`DriveLiteMobile.apk`** launcher on Releases
 - **Wi-Fi Auto-Update with Changelog (Built-in GitHub OTA)**
   - When connected to Wi-Fi, automatically checks `jalay134/drivelite-car-launcher` releases (every 30 min or manually from `⚙ → Check for Updates`)
   - Shows a dark **Update Available** popup with full release changelog, **Update Now** progress bar, **Later**, and **Skip**

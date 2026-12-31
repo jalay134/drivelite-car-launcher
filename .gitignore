@@ -1,5 +1,8 @@
 # Build artifacts
 build/
+companion-android/build/
+cloud-hub/node_modules/
+node_modules/
 *.idsig
 
 # Signing keystore (keep private!)

@@ -1,0 +1,79 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "User Profile",
+      "description": "Private DriveLite account profile for a signed-in Google user.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "displayName": { "type": "string", "maxLength": 100 },
+        "email": { "type": "string", "maxLength": 320 },
+        "photoURL": { "type": "string", "maxLength": 2048 },
+        "updatedAt": { "type": "string", "description": "Firestore timestamp" }
+      },
+      "required": ["uid", "displayName", "email", "updatedAt"]
+    },
+    "Trip": {
+      "title": "Trip",
+      "description": "Synced car trip with distance, speeds, start/end coordinates, place names, and compact GPS route.",
+      "type": "object",
+      "properties": {
+        "tripId": { "type": "string", "maxLength": 80 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "tripNumber": { "type": "number" },
+        "date": { "type": "string", "maxLength": 12, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "title": { "type": "string", "maxLength": 80 },
+        "meters": { "type": "number" },
+        "startMs": { "type": "number" },
+        "endMs": { "type": "number" },
+        "avgKmh": { "type": "number" },
+        "maxKmh": { "type": "number" },
+        "startLat": { "type": "number" },
+        "startLon": { "type": "number" },
+        "endLat": { "type": "number" },
+        "endLon": { "type": "number" },
+        "startName": { "type": "string", "maxLength": 180 },
+        "endName": { "type": "string", "maxLength": 180 },
+        "routeJson": { "type": "string", "maxLength": 20000 },
+        "deviceId": { "type": "string", "maxLength": 80 },
+        "deviceName": { "type": "string", "maxLength": 80 },
+        "syncedAt": { "type": "string", "description": "Firestore timestamp" }
+      },
+      "required": ["tripId", "ownerId", "tripNumber", "date", "title", "meters", "startMs", "endMs", "avgKmh", "maxKmh", "startLat", "startLon", "endLat", "endLon", "startName", "endName", "routeJson", "deviceId", "deviceName", "syncedAt"]
+    },
+    "SavedPlace": {
+      "title": "Saved Place Nickname",
+      "description": "User-defined offline label (e.g. Home, Office) matched by GPS proximity.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "label": { "type": "string", "maxLength": 40 },
+        "lat": { "type": "number" },
+        "lon": { "type": "number" },
+        "address": { "type": "string", "maxLength": 180 },
+        "createdAt": { "type": "string", "description": "Firestore timestamp" }
+      },
+      "required": ["ownerId", "label", "lat", "lon", "address", "createdAt"]
+    },
+    "PairedDevice": {
+      "title": "Paired Car Stereo",
+      "description": "Metadata for a car stereo linked via one-time 6-digit pairing code (tokens stored server-side only).",
+      "type": "object",
+      "properties": {
+        "deviceId": { "type": "string", "maxLength": 80 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "deviceName": { "type": "string", "maxLength": 80 },
+        "lastSyncMs": { "type": "number" },
+        "revoked": { "type": "boolean" },
+        "createdAt": { "type": "string", "description": "Firestore timestamp" }
+      },
+      "required": ["deviceId", "ownerId", "deviceName", "lastSyncMs", "revoked", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": { "schema": "UserProfile", "description": "Private owner profile" },
+    "/users/{userId}/trips/{tripId}": { "schema": "Trip", "description": "Owner car trips synced from stereo" },
+    "/users/{userId}/places/{placeId}": { "schema": "SavedPlace", "description": "Owner saved location nicknames" },
+    "/users/{userId}/devices/{deviceId}": { "schema": "PairedDevice", "description": "Owner paired car stereos" }
+  }
+}

@@ -201,6 +201,7 @@ public class GpsTrackerService extends Service implements LocationListener {
                 lastAcceptedLocation = null;
                 updateNotification(TripStore.get(this).getSnapshot(), true);
                 broadcastUpdate();
+                CloudSyncManager.syncTrips(this, false, null);
             } else if (ACTION_RESET_DAY.equals(action)) {
                 TripStore.get(this).resetDay();
                 lastAcceptedLocation = null;
@@ -352,7 +353,9 @@ public class GpsTrackerService extends Service implements LocationListener {
 
         TripStore store = TripStore.get(this);
         store.ensureCurrentDate();
-        store.checkAutoNewTrip(nowMs);
+        if (store.checkAutoNewTrip(nowMs)) {
+            CloudSyncManager.syncTrips(this, false, null);
+        }
 
         float accuracy = location.hasAccuracy() ? location.getAccuracy() : 999f;
         currentAccuracyM = accuracy;
@@ -399,7 +402,7 @@ public class GpsTrackerService extends Service implements LocationListener {
             }
 
             if (moving) {
-                store.addDistance(deltaM, speedKmh, nowMs);
+                store.addDistance(deltaM, speedKmh, nowMs, location.getLatitude(), location.getLongitude());
                 lastAcceptedLocation = location;
             } else if (deltaM > 0f && reportedSpeedMps < 0.4f) {
                 // Stationary: keep speed cleanly at zero and avoid drift accumulation

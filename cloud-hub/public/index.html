@@ -1,0 +1,501 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>DriveLite Mobile — Car Trips &amp; Route Sync</title>
+  <meta name="theme-color" content="#0B1120" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+  <style>
+    :root {
+      --bg: #070B12;
+      --surface: #0F172A;
+      --surface-2: #162036;
+      --border: rgba(148, 163, 184, 0.14);
+      --text: #F8FAFC;
+      --muted: #94A3B8;
+      --accent: #38BDF8;
+      --route: #6366F1;
+      --green: #22C55E;
+      --red: #EF4444;
+      --amber: #F59E0B;
+      --radius: 18px;
+    }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    html, body {
+      margin: 0; padding: 0; min-height: 100%;
+      background: var(--bg); color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Inter", sans-serif;
+      overflow-x: hidden;
+    }
+    .app-shell {
+      max-width: 480px; margin: 0 auto; min-height: 100vh;
+      background: var(--bg); position: relative; padding-bottom: 84px;
+    }
+    /* Top Header */
+    .topbar {
+      position: sticky; top: 0; z-index: 40;
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 14px 16px;
+      background: rgba(7, 11, 18, 0.88);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+    }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .brand img { width: 34px; height: 34px; border-radius: 9px; }
+    .brand-title { font-size: 17px; font-weight: 700; letter-spacing: -0.02em; }
+    .brand-sub { font-size: 11px; color: var(--muted); }
+    .user-chip {
+      display: flex; align-items: center; gap: 8px;
+      background: var(--surface); border: 1px solid var(--border);
+      padding: 5px 10px 5px 5px; border-radius: 999px;
+      color: var(--text); font-size: 12px; cursor: pointer;
+    }
+    .user-chip img { width: 24px; height: 24px; border-radius: 50%; object-fit: cover; }
+    .user-avatar-fallback {
+      width: 24px; height: 24px; border-radius: 50%;
+      background: var(--route); display: grid; place-items: center;
+      font-size: 11px; font-weight: 700;
+    }
+    /* Buttons */
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+      border: 1px solid var(--border); background: var(--surface-2); color: var(--text);
+      padding: 10px 16px; border-radius: 12px; font-size: 14px; font-weight: 600;
+      cursor: pointer; transition: opacity .15s, transform .1s;
+    }
+    .btn:active { transform: scale(0.98); }
+    .btn-primary {
+      background: linear-gradient(135deg, #38BDF8, #6366F1);
+      border: none; color: #FFFFFF;
+    }
+    .btn-danger { background: rgba(239, 68, 68, 0.14); border-color: rgba(239, 68, 68, 0.35); color: #FCA5A5; }
+    .btn-sm { padding: 7px 12px; font-size: 12px; border-radius: 10px; }
+    .btn-block { width: 100%; }
+    /* Error banner */
+    .alert-banner {
+      margin: 12px 16px 0; padding: 12px 14px; border-radius: 12px;
+      background: rgba(239, 68, 68, 0.14); border: 1px solid rgba(239, 68, 68, 0.4);
+      color: #FECACA; font-size: 13px; line-height: 1.4;
+    }
+    .alert-banner a { color: #93C5FD; font-weight: 600; }
+    /* Welcome / Auth view */
+    .hero-card {
+      margin: 22px 16px; padding: 26px 20px; border-radius: 22px;
+      background: radial-gradient(circle at top right, rgba(99, 102, 241, 0.28), transparent 55%),
+                  linear-gradient(180deg, #0F172A, #0A101C);
+      border: 1px solid var(--border);
+    }
+    .hero-badge {
+      display: inline-flex; align-items: center; gap: 6px;
+      font-size: 11px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase;
+      color: var(--accent); background: rgba(56, 189, 248, 0.12);
+      padding: 5px 10px; border-radius: 999px; margin-bottom: 14px;
+    }
+    .hero-card h1 { margin: 0 0 8px; font-size: 26px; letter-spacing: -0.02em; line-height: 1.15; }
+    .hero-card p { margin: 0 0 20px; color: var(--muted); font-size: 14px; line-height: 1.5; }
+    .preview-route {
+      height: 120px; border-radius: 14px; margin-bottom: 18px;
+      background: #0B1220; border: 1px solid var(--border);
+      display: flex; align-items: center; justify-content: center; overflow: hidden;
+    }
+    .feature-list { margin: 16px 0 0; padding: 0; list-style: none; display: grid; gap: 10px; }
+    .feature-list li {
+      display: flex; align-items: flex-start; gap: 10px;
+      font-size: 13px; color: #CBD5E1;
+    }
+    .feature-dot {
+      width: 22px; height: 22px; border-radius: 7px; flex-shrink: 0;
+      display: grid; place-items: center; font-size: 12px;
+      background: rgba(56, 189, 248, 0.14); color: var(--accent);
+    }
+    /* Summary grid */
+    .pad { padding: 16px; }
+    .summary-grid {
+      display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; margin-bottom: 16px;
+    }
+    .stat-card {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 16px; padding: 14px;
+    }
+    .stat-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+    .stat-val { font-size: 24px; font-weight: 700; margin-top: 4px; letter-spacing: -0.02em; }
+    .stat-unit { font-size: 12px; font-weight: 500; color: var(--muted); margin-left: 3px; }
+    .section-head {
+      display: flex; align-items: center; justify-content: space-between;
+      margin: 18px 0 10px;
+    }
+    .section-head h2 { margin: 0; font-size: 15px; font-weight: 700; letter-spacing: 0.01em; }
+    .filter-pills { display: flex; gap: 6px; margin-bottom: 12px; overflow-x: auto; }
+    .pill {
+      padding: 6px 12px; border-radius: 999px; font-size: 12px; font-weight: 600;
+      border: 1px solid var(--border); background: var(--surface); color: var(--muted);
+      cursor: pointer; white-space: nowrap;
+    }
+    .pill.active { background: var(--text); color: #0B1120; border-color: var(--text); }
+    /* Trip Card */
+    .trip-card {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: var(--radius); padding: 14px; margin-bottom: 12px;
+      cursor: pointer; transition: border-color .15s, transform .1s;
+    }
+    .trip-card:active { transform: scale(0.99); border-color: var(--accent); }
+    .trip-card-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+    .trip-title { font-size: 16px; font-weight: 700; margin: 0; }
+    .trip-date { font-size: 12px; color: var(--muted); margin-top: 2px; }
+    .trip-dist { font-size: 18px; font-weight: 800; color: var(--accent); white-space: nowrap; }
+    .trip-dist span { font-size: 12px; font-weight: 500; color: var(--muted); }
+    .trip-mini-route {
+      margin: 12px 0 10px; display: grid; gap: 6px;
+      padding-left: 4px; position: relative;
+    }
+    .trip-mini-row { display: flex; align-items: center; gap: 9px; font-size: 13px; color: #E2E8F0; }
+    .dot-start { width: 10px; height: 10px; border-radius: 50%; background: var(--green); flex-shrink: 0; box-shadow: 0 0 0 3px rgba(34,197,94,0.2); }
+    .dot-end { width: 10px; height: 10px; border-radius: 50%; background: var(--red); flex-shrink: 0; box-shadow: 0 0 0 3px rgba(239,68,68,0.2); }
+    .trip-mini-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .trip-card-foot {
+      display: flex; align-items: center; gap: 14px;
+      font-size: 12px; color: var(--muted); padding-top: 9px;
+      border-top: 1px solid var(--border);
+    }
+    .empty-state {
+      text-align: center; padding: 36px 20px; border-radius: 18px;
+      background: var(--surface); border: 1px dashed rgba(148,163,184,0.28);
+      color: var(--muted); font-size: 14px; line-height: 1.5;
+    }
+    /* Trip Detail Full View (Matches user's uploaded screenshot) */
+    .detail-overlay {
+      position: fixed; inset: 0; z-index: 60;
+      background: var(--bg); overflow-y: auto;
+    }
+    .detail-inner { max-width: 480px; margin: 0 auto; min-height: 100vh; background: var(--bg); padding-bottom: 36px; }
+    .detail-map-wrap { position: relative; width: 100%; height: 290px; background: #0D1525; }
+    #detail-map { width: 100%; height: 100%; z-index: 1; }
+    .map-back-btn {
+      position: absolute; top: 14px; left: 14px; z-index: 10;
+      width: 42px; height: 42px; border-radius: 50%;
+      background: rgba(15, 23, 42, 0.92); border: 1px solid var(--border);
+      color: var(--text); font-size: 20px; display: grid; place-items: center; cursor: pointer;
+      box-shadow: 0 4px 16px rgba(0,0,0,0.4);
+    }
+    .detail-body { padding: 18px 18px 0; }
+    .detail-title-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+    .detail-title { font-size: 26px; font-weight: 800; letter-spacing: -0.02em; margin: 0; }
+    .detail-subtitle { font-size: 14px; color: var(--muted); margin-top: 4px; }
+    .detail-section-label {
+      font-size: 11px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase;
+      color: var(--muted); margin: 24px 0 14px;
+    }
+    .timeline { position: relative; display: grid; gap: 22px; }
+    .timeline::before {
+      content: ""; position: absolute; left: 10px; top: 20px; bottom: 20px;
+      width: 2px; background: rgba(148, 163, 184, 0.25);
+    }
+    .tl-item { display: flex; align-items: flex-start; gap: 14px; position: relative; }
+    .tl-pin {
+      width: 22px; height: 22px; border-radius: 50%; flex-shrink: 0;
+      display: grid; place-items: center; margin-top: 2px;
+    }
+    .tl-pin.start { background: rgba(34,197,94,0.2); border: 2px solid var(--green); }
+    .tl-pin.end { background: rgba(239,68,68,0.2); border: 2px solid var(--red); }
+    .tl-pin::after { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+    .tl-pin.start::after { color: var(--green); }
+    .tl-pin.end::after { color: var(--red); }
+    .tl-place { font-size: 16px; font-weight: 700; line-height: 1.3; cursor: pointer; }
+    .tl-place small { display: block; font-size: 12px; font-weight: 500; color: var(--muted); margin-top: 4px; }
+    .tl-nick-link { font-size: 11px; color: var(--accent); margin-left: 6px; font-weight: 600; }
+    .distance-hero {
+      margin-top: 24px; padding: 20px 18px; border-radius: 18px;
+      background: var(--surface); border: 1px solid var(--border);
+    }
+    .distance-big { font-size: 40px; font-weight: 800; letter-spacing: -0.03em; line-height: 1; }
+    .distance-big span { font-size: 18px; font-weight: 600; color: var(--muted); margin-left: 4px; }
+    .distance-label { font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); margin-top: 6px; }
+    .distance-bar {
+      height: 5px; border-radius: 999px; margin-top: 14px;
+      background: linear-gradient(90deg, #F59E0B, #38BDF8, #6366F1);
+    }
+    .detail-stats {
+      margin-top: 12px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px;
+    }
+    .mini-stat {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 14px; padding: 12px 10px; text-align: center;
+    }
+    .mini-stat-val { font-size: 17px; font-weight: 700; }
+    .mini-stat-lbl { font-size: 10px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); margin-top: 3px; }
+    .detail-actions { margin-top: 18px; display: flex; gap: 10px; }
+    /* Modal / Pair Stereo / Places */
+    .card-box {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 18px; padding: 16px; margin-bottom: 14px;
+    }
+    .pair-code-box {
+      text-align: center; padding: 20px; border-radius: 16px;
+      background: #0B1220; border: 1px solid rgba(56,189,248,0.4); margin: 14px 0;
+    }
+    .pair-code {
+      font-size: 40px; font-weight: 800; letter-spacing: 0.2em; color: var(--accent);
+      font-variant-numeric: tabular-nums;
+    }
+    .device-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 12px 0; border-bottom: 1px solid var(--border);
+    }
+    .device-row:last-child { border-bottom: none; padding-bottom: 0; }
+    /* Bottom Nav */
+    .bottom-nav {
+      position: fixed; bottom: 0; left: 50%; transform: translateX(-50%);
+      width: 100%; max-width: 480px; z-index: 45;
+      display: grid; grid-template-columns: repeat(3, 1fr);
+      background: rgba(11, 17, 32, 0.94); backdrop-filter: blur(12px);
+      border-top: 1px solid var(--border);
+      padding: 8px 6px calc(8px + env(safe-area-inset-bottom));
+    }
+    .nav-btn {
+      background: none; border: none; color: var(--muted);
+      display: flex; flex-direction: column; align-items: center; gap: 3px;
+      font-size: 11px; font-weight: 600; cursor: pointer; padding: 6px;
+    }
+    .nav-btn.active { color: var(--accent); }
+    .nav-ico { font-size: 18px; line-height: 1; }
+    .hidden { display: none !important; }
+    /* Dark Leaflet tweaks */
+    .leaflet-tile-pane { filter: brightness(0.88) contrast(1.06) saturate(0.9); }
+    .leaflet-control-attribution { font-size: 9px !important; background: rgba(7,11,18,0.65) !important; color: #94A3B8 !important; }
+    .leaflet-control-attribution a { color: #93C5FD !important; }
+    .pin-marker {
+      width: 16px; height: 16px; border-radius: 50%; border: 3px solid #fff;
+      box-shadow: 0 2px 8px rgba(0,0,0,0.45);
+    }
+    .pin-marker.start { background: var(--green); }
+    .pin-marker.end { background: var(--red); }
+    input.text-input {
+      width: 100%; background: #0B1220; border: 1px solid var(--border);
+      color: var(--text); padding: 10px 12px; border-radius: 10px; font-size: 14px;
+    }
+    .toast {
+      position: fixed; bottom: 84px; left: 50%; transform: translateX(-50%);
+      background: #1E293B; color: #F8FAFC; border: 1px solid var(--border);
+      padding: 10px 16px; border-radius: 999px; font-size: 13px; z-index: 100;
+      box-shadow: 0 8px 24px rgba(0,0,0,0.45);
+    }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <img src="/icon.svg" alt="DriveLite" />
+        <div>
+          <div class="brand-title">DriveLite Mobile</div>
+          <div class="brand-sub" id="sync-subtitle">Car stereo trip &amp; route hub</div>
+        </div>
+      </div>
+      <div id="user-area">
+        <button class="btn btn-sm btn-primary" id="btn-header-signin">Sign in</button>
+      </div>
+    </header>
+
+    <div id="error-banner" class="alert-banner hidden" role="alert"></div>
+
+    <!-- Signed-out Welcome Screen -->
+    <main id="view-welcome" class="hidden">
+      <div class="hero-card">
+        <div class="hero-badge">Free Cloud Sync · Google Sign-In</div>
+        <h1>Every drive, mapped &amp; synced.</h1>
+        <p>Sign in with Google to pair your DriveLite car stereo. Whenever your stereo connects to Wi-Fi, your trips sync here with start &amp; end locations, route maps, and average speeds.</p>
+        <div class="preview-route">
+          <svg viewBox="0 0 360 120" width="100%" height="120">
+            <path d="M0 30 H360 M0 60 H360 M0 90 H360 M60 0 V120 M120 0 V120 M180 0 V120 M240 0 V120 M300 0 V120" stroke="rgba(148,163,184,0.08)" stroke-width="1"/>
+            <path d="M58 92 C110 86, 130 42, 188 52 C230 58, 250 32, 302 28" fill="none" stroke="rgba(99,102,241,0.28)" stroke-width="12" stroke-linecap="round"/>
+            <path d="M58 92 C110 86, 130 42, 188 52 C230 58, 250 32, 302 28" fill="none" stroke="#6366F1" stroke-width="4" stroke-linecap="round"/>
+            <circle cx="58" cy="92" r="8" fill="#22C55E" stroke="#fff" stroke-width="3"/>
+            <circle cx="302" cy="28" r="8" fill="#EF4444" stroke="#fff" stroke-width="3"/>
+          </svg>
+        </div>
+        <button class="btn btn-primary btn-block" id="btn-hero-signin">
+          Continue with Google
+        </button>
+        <div id="auth-fallback" class="hidden" style="margin-top:12px;text-align:center;">
+          <a id="auth-fallback-link" target="_blank" rel="noopener noreferrer" style="color:#93C5FD;font-size:13px;font-weight:600;">Open in Browser to Sign In</a>
+        </div>
+        <ul class="feature-list">
+          <li><span class="feature-dot">1</span><span><strong>No passwords on the car dash:</strong> pair with a one-time 6-digit code.</span></li>
+          <li><span class="feature-dot">2</span><span><strong>Real start &amp; end place names:</strong> auto-fetched on Wi-Fi with Home/Office nicknames.</span></li>
+          <li><span class="feature-dot">3</span><span><strong>Interactive route map:</strong> distance, avg speed, max speed, duration &amp; Share.</span></li>
+        </ul>
+      </div>
+    </main>
+
+    <!-- Trips Tab -->
+    <main id="view-trips" class="pad hidden">
+      <div class="summary-grid">
+        <div class="stat-card">
+          <div class="stat-label">Today</div>
+          <div class="stat-val" id="stat-today-km">0.0<span class="stat-unit">km</span></div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">Avg Speed</div>
+          <div class="stat-val" id="stat-today-avg">0<span class="stat-unit">km/h</span></div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">Total Trips</div>
+          <div class="stat-val" id="stat-total-trips">0</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">All-Time</div>
+          <div class="stat-val" id="stat-total-km">0.0<span class="stat-unit">km</span></div>
+        </div>
+      </div>
+
+      <div class="filter-pills">
+        <button class="pill active" data-filter="all">All Trips</button>
+        <button class="pill" data-filter="today">Today</button>
+        <button class="pill" data-filter="week">Last 7 Days</button>
+        <button class="pill" data-filter="month">This Month</button>
+      </div>
+
+      <div id="trips-list"></div>
+    </main>
+
+    <!-- Pair Stereo Tab -->
+    <main id="view-pair" class="pad hidden">
+      <div class="card-box">
+        <h2 style="margin:0 0 6px;font-size:18px;">Pair Your Car Stereo</h2>
+        <p style="margin:0;color:var(--muted);font-size:13px;line-height:1.45;">
+          Generate a one-time 6-digit code below, then open <strong>DriveLite Settings → Cloud Sync &amp; Phone App → Enter Pairing Code</strong> on your car stereo.
+        </p>
+        <div id="pair-code-area" class="pair-code-box hidden">
+          <div style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:0.08em;">Pairing Code</div>
+          <div class="pair-code" id="pair-code-text">------</div>
+          <div style="font-size:12px;color:var(--muted);" id="pair-code-expiry">Valid for 10 minutes</div>
+        </div>
+        <button class="btn btn-primary btn-block" id="btn-gen-code" style="margin-top:12px;">
+          Generate 6-Digit Pairing Code
+        </button>
+      </div>
+
+      <div class="card-box">
+        <div class="section-head" style="margin-top:0;">
+          <h2>Connected Stereos</h2>
+        </div>
+        <div id="devices-list">
+          <div style="color:var(--muted);font-size:13px;">No stereos paired yet.</div>
+        </div>
+      </div>
+
+      <div class="card-box">
+        <h2 style="margin:0 0 6px;font-size:15px;">Install on Your Phone</h2>
+        <p style="margin:0 0 10px;color:var(--muted);font-size:13px;line-height:1.45;">
+          Tap your browser menu (<strong>⋮</strong>) → <strong>Add to Home screen</strong> to install DriveLite Mobile as an app, or download the latest APKs from GitHub.
+        </p>
+        <a class="btn btn-sm" href="https://github.com/jalay134/drivelite-car-launcher/releases/latest" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">
+          Download Stereo APK (GitHub)
+        </a>
+      </div>
+    </main>
+
+    <!-- Places / Nicknames Tab -->
+    <main id="view-places" class="pad hidden">
+      <div class="card-box">
+        <h2 style="margin:0 0 6px;font-size:18px;">Saved Place Nicknames</h2>
+        <p style="margin:0 0 12px;color:var(--muted);font-size:13px;line-height:1.45;">
+          Tap any start or end location inside a Trip Details screen to label it <strong>Home</strong>, <strong>Office</strong>, or <strong>Gym</strong>. Future trips within 250 m auto-label automatically.
+        </p>
+        <div id="places-list">
+          <div style="color:var(--muted);font-size:13px;">No saved place nicknames yet.</div>
+        </div>
+      </div>
+
+      <div class="card-box">
+        <h2 style="margin:0 0 8px;font-size:15px;">Account</h2>
+        <div id="account-info" style="font-size:13px;color:var(--muted);margin-bottom:12px;"></div>
+        <button class="btn btn-danger btn-block" id="btn-signout">Sign Out</button>
+      </div>
+    </main>
+
+    <!-- Bottom Navigation -->
+    <nav class="bottom-nav hidden" id="bottom-nav">
+      <button class="nav-btn active" data-tab="trips"><span class="nav-ico">🛣️</span><span>Trips</span></button>
+      <button class="nav-btn" data-tab="pair"><span class="nav-ico">🚗</span><span>Pair Stereo</span></button>
+      <button class="nav-btn" data-tab="places"><span class="nav-ico">📍</span><span>Places</span></button>
+    </nav>
+  </div>
+
+  <!-- Full-Screen Trip Details Modal (matches uploaded screenshot layout) -->
+  <div id="detail-overlay" class="detail-overlay hidden">
+    <div class="detail-inner">
+      <div class="detail-map-wrap">
+        <button class="map-back-btn" id="btn-detail-back" aria-label="Back">←</button>
+        <div id="detail-map"></div>
+      </div>
+      <div class="detail-body">
+        <div class="detail-title-row">
+          <div>
+            <h1 class="detail-title" id="dt-title">Evening Drive</h1>
+            <div class="detail-subtitle" id="dt-date">Dec 31, 04:12 pm</div>
+          </div>
+          <button class="btn btn-sm" id="btn-dt-share">↗ Share</button>
+        </div>
+
+        <div class="detail-section-label">Route Details</div>
+        <div class="timeline">
+          <div class="tl-item">
+            <div class="tl-pin start"></div>
+            <div class="tl-place" id="dt-start-wrap">
+              <span id="dt-start-name">Start Location</span>
+              <span class="tl-nick-link">Label</span>
+              <small id="dt-start-time">04:12 pm</small>
+            </div>
+          </div>
+          <div class="tl-item">
+            <div class="tl-pin end"></div>
+            <div class="tl-place" id="dt-end-wrap">
+              <span id="dt-end-name">End Location</span>
+              <span class="tl-nick-link">Label</span>
+              <small id="dt-end-time">04:33 pm</small>
+            </div>
+          </div>
+        </div>
+
+        <div class="distance-hero">
+          <div class="distance-big" id="dt-dist">0.0<span>km</span></div>
+          <div class="distance-label">Distance Travelled</div>
+          <div class="distance-bar"></div>
+        </div>
+
+        <div class="detail-stats">
+          <div class="mini-stat">
+            <div class="mini-stat-val" id="dt-avg">0 km/h</div>
+            <div class="mini-stat-lbl">Avg Speed</div>
+          </div>
+          <div class="mini-stat">
+            <div class="mini-stat-val" id="dt-max">0 km/h</div>
+            <div class="mini-stat-lbl">Max Speed</div>
+          </div>
+          <div class="mini-stat">
+            <div class="mini-stat-val" id="dt-dur">0 min</div>
+            <div class="mini-stat-lbl">Duration</div>
+          </div>
+        </div>
+
+        <div class="detail-actions">
+          <button class="btn btn-sm" id="btn-dt-rename" style="flex:1;">✎ Rename Trip</button>
+          <a class="btn btn-sm" id="btn-dt-maps" target="_blank" rel="noopener noreferrer" style="flex:1;text-decoration:none;">Open in Maps</a>
+          <button class="btn btn-sm btn-danger" id="btn-dt-delete">Delete</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

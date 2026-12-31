@@ -1,0 +1,11 @@
+{
+  "apiKey": "AIzaSyC9qY0kf-d-I8xo7_-AYA6XOHoQwPEN94w",
+  "appId": "1:811671792267:web:955c579b464a36a4e2028e",
+  "authDomain": "stellar-post-s6shk.firebaseapp.com",
+  "messagingSenderId": "811671792267",
+  "projectId": "stellar-post-s6shk",
+  "projectNumber": "811671792267",
+  "storageBucket": "stellar-post-s6shk.firebasestorage.app",
+  "version": "2",
+  "firestoreDatabaseId": "drivelite-db"
+}
