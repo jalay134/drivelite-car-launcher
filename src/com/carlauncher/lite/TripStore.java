@@ -712,6 +712,27 @@ public final class TripStore {
         return String.format(Locale.US, "%06d", whole);
     }
 
+    // SHA-256 hash of user's 6-digit reset/delete PIN
+    private static final String ACTION_PIN_SHA256 =
+            "f0536fd5fee13cab8a9b06742397d7a11cafcd4a45860ea46bf9a5b7bd2d029e";
+
+    public static boolean verifyActionPin(String input) {
+        if (input == null) return false;
+        String clean = input.trim();
+        if (clean.isEmpty()) return false;
+        try {
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+            byte[] hash = md.digest(clean.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            StringBuilder hex = new StringBuilder(hash.length * 2);
+            for (byte b : hash) {
+                hex.append(String.format(Locale.US, "%02x", b & 0xff));
+            }
+            return ACTION_PIN_SHA256.equals(hex.toString());
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     // --- Existing Settings ---
 
     public boolean isUseMph() {

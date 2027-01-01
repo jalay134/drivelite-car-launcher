@@ -873,17 +873,52 @@ function wireUi() {
     }
   };
 
-  $('btn-dt-delete').onclick = async () => {
-    if (!activeTrip || !currentUser || !confirm('Delete this trip permanently?')) return;
+  const ACTION_PIN_SHA256 = 'f0536fd5fee13cab8a9b06742397d7a11cafcd4a45860ea46bf9a5b7bd2d029e';
+  async function verifyActionPinWeb(pin) {
+    const data = new TextEncoder().encode(String(pin || '').trim());
+    const buf = await crypto.subtle.digest('SHA-256', data);
+    const hex = Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, '0')).join('');
+    return hex === ACTION_PIN_SHA256;
+  }
+
+  $('btn-dt-delete').onclick = () => {
+    if (!activeTrip || !currentUser) return;
+    $('pin-modal-msg').textContent = `Enter your 6-digit PIN to permanently delete "${activeTrip.title || 'this trip'}".`;
+    $('pin-input').value = '';
+    $('pin-modal').classList.remove('hidden');
+    setTimeout(() => $('pin-input').focus(), 60);
+  };
+
+  $('btn-pin-cancel').onclick = () => $('pin-modal').classList.add('hidden');
+  $('pin-modal').onclick = (e) => {
+    if (e.target.id === 'pin-modal') $('pin-modal').classList.add('hidden');
+  };
+
+  async function confirmPinDelete() {
+    if (!activeTrip || !currentUser) return;
+    const pin = String($('pin-input').value || '').trim();
+    const ok = await verifyActionPinWeb(pin);
+    if (!ok) {
+      toast('Incorrect PIN. Trip was NOT deleted.');
+      $('pin-input').value = '';
+      $('pin-input').focus();
+      return;
+    }
     try {
       await deleteDoc(doc(db, 'users', currentUser.uid, 'trips', activeTrip.tripId));
+      $('pin-modal').classList.add('hidden');
       $('detail-overlay').classList.add('hidden');
       document.body.style.overflow = '';
       toast('Trip deleted');
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `users/${currentUser.uid}/trips/${activeTrip.tripId}`);
     }
-  };
+  }
+
+  $('btn-pin-confirm').onclick = confirmPinDelete;
+  $('pin-input').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') confirmPinDelete();
+  });
 
   $('btn-dt-share').onclick = async () => {
     if (!activeTrip) return;

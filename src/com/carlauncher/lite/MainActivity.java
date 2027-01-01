@@ -277,9 +277,9 @@ public class MainActivity extends Activity {
             pendingInstallAfterPerm = false;
             AppUpdater.launchInstaller(this);
         } else {
-            // Auto-check GitHub & sync trips when stereo is on Wi-Fi (both throttled)
+            // Auto-check GitHub & sync trips ONLY on Wi-Fi with real internet (skips dashcam Wi-Fi)
             checkForUpdates(false);
-            CloudSyncManager.syncTrips(this, false, null);
+            CloudSyncManager.syncOnInternetWifi(this);
         }
     }
 
@@ -1407,14 +1407,31 @@ public class MainActivity extends Activity {
     }
 
     private void confirmResetDay() {
+        final EditText pinInput = new EditText(this);
+        pinInput.setHint("Enter 6-digit PIN");
+        pinInput.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        pinInput.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(6)});
+        pinInput.setTextColor(Color.WHITE);
+        pinInput.setHintTextColor(0xFF64748B);
+        pinInput.setGravity(Gravity.CENTER);
+        pinInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f);
+        pinInput.setPadding(dp(16), dp(16), dp(16), dp(16));
+
         new AlertDialog.Builder(this, R.style.DarkDialogTheme)
-                .setTitle("Reset Today's Total?")
-                .setMessage("Clear Today's total distance and all recorded trips for today?")
-                .setPositiveButton("Reset", new DialogInterface.OnClickListener() {
+                .setTitle("PIN Required to Reset Trips")
+                .setMessage("Enter your 6-digit PIN to clear Today's total distance and recorded trips:")
+                .setView(pinInput)
+                .setPositiveButton("Unlock & Reset", new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
+                        String entered = pinInput.getText().toString().trim();
+                        if (!TripStore.verifyActionPin(entered)) {
+                            Toast.makeText(MainActivity.this, "Incorrect PIN. Trip data was NOT reset.", Toast.LENGTH_LONG).show();
+                            return;
+                        }
                         startTrackerService(GpsTrackerService.ACTION_RESET_DAY);
                         refreshOdometerUI();
+                        Toast.makeText(MainActivity.this, "Today's trip data reset.", Toast.LENGTH_SHORT).show();
                     }
                 })
                 .setNegativeButton("Cancel", null)
@@ -2046,12 +2063,30 @@ public class MainActivity extends Activity {
                     handler.postDelayed(new Runnable() {
                         @Override
                         public void run() {
-                            if (!isFinishing() && !isDestroyed()) {
+                            if (!isFinishing() && !isDestroyed() && CloudSyncManager.hasValidatedWifiInternet(MainActivity.this)) {
                                 checkForUpdates(false);
-                                CloudSyncManager.syncTrips(MainActivity.this, false, null);
+                                CloudSyncManager.syncOnInternetWifi(MainActivity.this);
                             }
                         }
-                    }, 1_500L);
+                    }, 1_800L);
+                }
+
+                @Override
+                public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) {
+                    if (caps != null
+                            && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                            && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                            && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
+                        handler.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                if (!isFinishing() && !isDestroyed()) {
+                                    checkForUpdates(false);
+                                    CloudSyncManager.syncOnInternetWifi(MainActivity.this);
+                                }
+                            }
+                        });
+                    }
                 }
             };
             cm.registerNetworkCallback(req, wifiCallback);

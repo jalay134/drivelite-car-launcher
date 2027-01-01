@@ -925,6 +925,11 @@ app.delete('/api/mobile/trips/:tripId', verifyMobile, async (req, res) => {
     const uid = req.mobile.uid;
     const tripId = cleanStr(req.params.tripId, 80);
     if (!tripId) return res.status(400).json({ error: 'Missing tripId' });
+    const pin = cleanStr(req.headers['x-delete-pin'] || (req.query && req.query.pin) || '', 16);
+    const pinHash = crypto.createHash('sha256').update(pin).digest('hex');
+    if (pinHash !== 'f0536fd5fee13cab8a9b06742397d7a11cafcd4a45860ea46bf9a5b7bd2d029e') {
+      return res.status(403).json({ error: 'Incorrect PIN. Trip was NOT deleted.' });
+    }
     await db.collection('users').doc(uid).collection('trips').doc(tripId).delete();
     res.json({ ok: true });
   } catch (err) {

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'drivelite-connect-v3';
+const CACHE_NAME = 'drivelite-connect-v4';
 const SHELL = ['/', '/index.html', '/manifest.json', '/icon.svg', '/car_dzire.png'];
 
 self.addEventListener('install', (e) => {

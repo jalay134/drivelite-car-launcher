@@ -430,13 +430,45 @@ public class TripDetailActivity extends Activity {
         startActivity(Intent.createChooser(share, "Share Trip"));
     }
 
+    private static final String DELETE_PIN_SHA256 =
+            "f0536fd5fee13cab8a9b06742397d7a11cafcd4a45860ea46bf9a5b7bd2d029e";
+
+    private static boolean verifyPin(String input) {
+        if (input == null) return false;
+        try {
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+            byte[] hash = md.digest(input.trim().getBytes("UTF-8"));
+            StringBuilder hex = new StringBuilder(hash.length * 2);
+            for (byte b : hash) hex.append(String.format(Locale.US, "%02x", b & 0xff));
+            return DELETE_PIN_SHA256.equals(hex.toString());
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     private void confirmDelete() {
+        final EditText pinInput = new EditText(this);
+        pinInput.setHint("Enter 6-digit PIN");
+        pinInput.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        pinInput.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(6)});
+        pinInput.setGravity(Gravity.CENTER);
+        pinInput.setTextSize(22f);
+        pinInput.setTextColor(M3.TEXT);
+        pinInput.setHintTextColor(M3.SUBTLE);
+        pinInput.setPadding(M3.dp(this, 18), M3.dp(this, 14), M3.dp(this, 18), M3.dp(this, 14));
+
         new AlertDialog.Builder(this, R.style.M3DialogTheme)
-                .setTitle("Delete Trip?")
-                .setMessage("Remove \"" + trip.title + "\" permanently from your account?")
+                .setTitle("PIN Required to Delete")
+                .setMessage("Enter your 6-digit PIN to permanently delete \"" + trip.title + "\":")
+                .setView(pinInput)
                 .setPositiveButton("Delete", new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface d, int w) {
-                        ApiClient.deleteTrip(TripDetailActivity.this, trip.tripId, new ApiClient.Callback<JSONObject>() {
+                        final String pin = pinInput.getText().toString().trim();
+                        if (!verifyPin(pin)) {
+                            Toast.makeText(TripDetailActivity.this, "Incorrect PIN. Trip was NOT deleted.", Toast.LENGTH_LONG).show();
+                            return;
+                        }
+                        ApiClient.deleteTrip(TripDetailActivity.this, trip.tripId, pin, new ApiClient.Callback<JSONObject>() {
                             @Override public void onSuccess(JSONObject res) {
                                 Toast.makeText(TripDetailActivity.this, "Trip deleted", Toast.LENGTH_SHORT).show();
                                 finish();

@@ -15,6 +15,10 @@ import android.content.pm.ServiceInfo;
 import android.location.Location;
 import android.location.LocationListener;
 import android.location.LocationManager;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -62,6 +66,8 @@ public class GpsTrackerService extends Service implements LocationListener {
     private long lastFixWallMs = 0L;
     private long lastNotifUpdateMs = 0L;
     private boolean screenReceiverRegistered = false;
+    private ConnectivityManager.NetworkCallback wifiCallback;
+    private boolean wifiCallbackRegistered = false;
     private volatile boolean shuttingDown = false;
     private volatile boolean allowRealSleepOnce = false;
 
@@ -108,6 +114,11 @@ public class GpsTrackerService extends Service implements LocationListener {
                 currentSpeedKmh = 0f;
                 publishLiveState();
                 broadcastUpdate();
+            }
+            // Auto-sync pending trips/odometer if stereo is on Wi-Fi with real internet
+            TripStore store = TripStore.get(GpsTrackerService.this);
+            if (store.isCloudPaired() && (store.countUnsyncedTrips() > 0 || store.isOdometerDirty())) {
+                CloudSyncManager.syncOnInternetWifi(GpsTrackerService.this);
             }
             watchdogHandler.postDelayed(this, WATCHDOG_INTERVAL_MS);
         }
@@ -170,6 +181,7 @@ public class GpsTrackerService extends Service implements LocationListener {
         }
         ensureWakeLock();
         registerScreenReceiver();
+        registerWifiSyncCallback();
         startGpsUpdates();
         watchdogHandler.postDelayed(watchdogRunnable, WATCHDOG_INTERVAL_MS);
     }
@@ -201,7 +213,7 @@ public class GpsTrackerService extends Service implements LocationListener {
                 lastAcceptedLocation = null;
                 updateNotification(TripStore.get(this).getSnapshot(), true);
                 broadcastUpdate();
-                CloudSyncManager.syncTrips(this, false, null);
+                CloudSyncManager.syncOnInternetWifi(this);
             } else if (ACTION_RESET_DAY.equals(action)) {
                 TripStore.get(this).resetDay();
                 lastAcceptedLocation = null;
@@ -273,6 +285,58 @@ public class GpsTrackerService extends Service implements LocationListener {
         } catch (Exception ignored) {
         }
         screenReceiverRegistered = false;
+    }
+
+    private void registerWifiSyncCallback() {
+        if (wifiCallbackRegistered || Build.VERSION.SDK_INT < 23) return;
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return;
+            NetworkRequest req = new NetworkRequest.Builder()
+                    .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .build();
+            wifiCallback = new ConnectivityManager.NetworkCallback() {
+                @Override
+                public void onAvailable(Network network) {
+                    watchdogHandler.postDelayed(new Runnable() {
+                        @Override
+                        public void run() {
+                            CloudSyncManager.syncOnInternetWifi(GpsTrackerService.this);
+                        }
+                    }, 1_800L);
+                }
+
+                @Override
+                public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) {
+                    if (caps != null
+                            && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                            && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                            && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
+                        watchdogHandler.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                CloudSyncManager.syncOnInternetWifi(GpsTrackerService.this);
+                            }
+                        });
+                    }
+                }
+            };
+            cm.registerNetworkCallback(req, wifiCallback);
+            wifiCallbackRegistered = true;
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void unregisterWifiSyncCallback() {
+        if (!wifiCallbackRegistered || wifiCallback == null) return;
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm != null) cm.unregisterNetworkCallback(wifiCallback);
+        } catch (Exception ignored) {
+        }
+        wifiCallbackRegistered = false;
+        wifiCallback = null;
     }
 
     private boolean startForegroundSafely() {
@@ -354,7 +418,7 @@ public class GpsTrackerService extends Service implements LocationListener {
         TripStore store = TripStore.get(this);
         store.ensureCurrentDate();
         if (store.checkAutoNewTrip(nowMs)) {
-            CloudSyncManager.syncTrips(this, false, null);
+            CloudSyncManager.syncOnInternetWifi(this);
         }
 
         float accuracy = location.hasAccuracy() ? location.getAccuracy() : 999f;
@@ -512,6 +576,7 @@ public class GpsTrackerService extends Service implements LocationListener {
         watchdogHandler.removeCallbacks(showTapWakeRunnable);
         TapWakeOverlay.hideSilently(this);
         unregisterScreenReceiver();
+        unregisterWifiSyncCallback();
         if (locationManager != null) {
             try {
                 locationManager.removeUpdates(this);

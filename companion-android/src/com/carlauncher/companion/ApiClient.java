@@ -99,13 +99,14 @@ public final class ApiClient {
         postAuthed(ctx, "/api/mobile/trips/rename", b, cb);
     }
 
-    public static void deleteTrip(final Context ctx, final String tripId, final Callback<JSONObject> cb) {
+    public static void deleteTrip(final Context ctx, final String tripId, final String pin, final Callback<JSONObject> cb) {
         new Thread(new Runnable() {
             @Override
             public void run() {
                 try {
                     String tok = MobileStore.get(ctx).getToken();
-                    Resp r = request("DELETE", BASE_URL + "/api/mobile/trips/" + tripId, null, tok);
+                    String encPin = java.net.URLEncoder.encode(pin != null ? pin : "", "UTF-8");
+                    Resp r = request("DELETE", BASE_URL + "/api/mobile/trips/" + tripId + "?pin=" + encPin, null, tok);
                     JSONObject j = safeJson(r.body);
                     if (r.code == 200) ok(cb, j != null ? j : new JSONObject());
                     else err(cb, r.code, j != null ? j.optString("error", "Delete failed") : "Delete failed");

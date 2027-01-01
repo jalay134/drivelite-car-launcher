@@ -36,11 +36,14 @@ public final class CloudSyncManager {
     public static final String ACTION_SYNC_PROGRESS = "com.carlauncher.lite.SYNC_PROGRESS";
 
     private static final long AUTO_SYNC_THROTTLE_MS = 3 * 60 * 1000L;
+    private static final long PROBE_RETRY_BACKOFF_MS = 20 * 1000L;
+    private static final int PROBE_TIMEOUT_MS = 3_500;
     private static final int CONNECT_TIMEOUT_MS = 10_000;
     private static final int READ_TIMEOUT_MS = 20_000;
 
     private static final Handler mainHandler = new Handler(Looper.getMainLooper());
     private static final AtomicBoolean syncInFlight = new AtomicBoolean(false);
+    private static volatile long lastProbeAttemptMs = 0L;
 
     // Live in-process sync status read by MainActivity status bar and Trip Log rows
     public static volatile boolean isSyncing = false;
@@ -93,6 +96,80 @@ public final class CloudSyncManager {
             }
         } catch (Exception e) {
             return false;
+        }
+    }
+
+    /**
+     * Returns true ONLY when connected to a Wi-Fi network that Android has
+     * confirmed carries real internet (rejects dashcam/local Wi-Fi hotspots).
+     */
+    public static boolean hasValidatedWifiInternet(Context context) {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return false;
+            if (Build.VERSION.SDK_INT >= 23) {
+                Network net = cm.getActiveNetwork();
+                if (net == null) return false;
+                NetworkCapabilities caps = cm.getNetworkCapabilities(net);
+                return caps != null
+                        && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                        && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                        && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+            } else {
+                return isWifiConnected(context);
+            }
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /**
+     * Called automatically when a Wi-Fi network (e.g. phone hotspot / home Wi-Fi)
+     * connects or validates internet. Silently skips dashcam Wi-Fi without internet.
+     */
+    public static void syncOnInternetWifi(final Context context) {
+        final Context app = context.getApplicationContext();
+        final TripStore store = TripStore.get(app);
+        if (!store.isCloudPaired()) return;
+        if (!isWifiConnected(app)) return;
+        if (syncInFlight.get()) return;
+
+        long now = System.currentTimeMillis();
+        boolean hasPending = store.countUnsyncedTrips() > 0 || store.isOdometerDirty();
+        if (!hasPending && (now - store.getLastSyncMs()) < AUTO_SYNC_THROTTLE_MS) {
+            return;
+        }
+        // Avoid hammering offline/dashcam Wi-Fi with repeated probes
+        if ((now - lastProbeAttemptMs) < PROBE_RETRY_BACKOFF_MS) {
+            return;
+        }
+        // If Android explicitly knows it is unvalidated (e.g. dashcam Wi-Fi), skip silently
+        // unless we haven't probed recently (helps old Android 6-8 head units that lag validation).
+        if (!hasValidatedWifiInternet(app) && Build.VERSION.SDK_INT >= 29) {
+            return;
+        }
+        syncTripsInternal(app, false, hasPending, null);
+    }
+
+    private static boolean probeInternetReachable(String baseUrl) {
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL(baseUrl + "/api/health");
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(PROBE_TIMEOUT_MS);
+            conn.setReadTimeout(PROBE_TIMEOUT_MS);
+            conn.setUseCaches(false);
+            int code = conn.getResponseCode();
+            if (code != 200) return false;
+            String body = readStream(conn.getInputStream());
+            return body != null && body.contains("\"ok\":true");
+        } catch (Exception e) {
+            return false;
+        } finally {
+            if (conn != null) {
+                try { conn.disconnect(); } catch (Exception ignored) {}
+            }
         }
     }
 
@@ -153,7 +230,10 @@ public final class CloudSyncManager {
     }
 
     public static void syncTrips(final Context context, final boolean manual, final SyncCallback cb) {
-        final Context app = context.getApplicationContext();
+        syncTripsInternal(context.getApplicationContext(), manual, manual, cb);
+    }
+
+    private static void syncTripsInternal(final Context app, final boolean manual, final boolean bypassThrottle, final SyncCallback cb) {
         final TripStore store = TripStore.get(app);
 
         if (!store.isCloudPaired()) {
@@ -165,8 +245,11 @@ public final class CloudSyncManager {
         if (!manual && !isWifiConnected(app)) {
             return;
         }
+        if (!manual && !hasValidatedWifiInternet(app) && Build.VERSION.SDK_INT >= 29) {
+            return;
+        }
         long now = System.currentTimeMillis();
-        if (!manual && (now - store.getLastSyncMs()) < AUTO_SYNC_THROTTLE_MS) {
+        if (!manual && !bypassThrottle && (now - store.getLastSyncMs()) < AUTO_SYNC_THROTTLE_MS) {
             return;
         }
         if (!syncInFlight.compareAndSet(false, true)) {
@@ -181,6 +264,14 @@ public final class CloudSyncManager {
             public void run() {
                 int successCount = 0;
                 try {
+                    if (!manual) {
+                        lastProbeAttemptMs = System.currentTimeMillis();
+                        // Verify real internet reachability BEFORE starting sync — silently skip dashcam Wi-Fi
+                        if (!probeInternetReachable(store.getSyncServerUrl())) {
+                            return;
+                        }
+                    }
+
                     List<TripStore.TripRecord> unsynced = store.getUnsyncedTrips(30);
                     if (unsynced.isEmpty()) {
                         // Still sync odometer reading / pull updates from phone app
@@ -214,9 +305,11 @@ public final class CloudSyncManager {
                         syncedInRun = 0;
                         totalInRun = 0;
                         progressPercent = 100;
-                        statusText = "All trips & odometer synced · 100%";
-                        lastCompletedBannerMs = System.currentTimeMillis();
-                        emitProgress(app);
+                        if (manual) {
+                            statusText = "All trips & odometer synced · 100%";
+                            lastCompletedBannerMs = System.currentTimeMillis();
+                            emitProgress(app);
+                        }
                         postSyncResult(cb, 0, "All trips & odometer are up to date!");
                         return;
                     }

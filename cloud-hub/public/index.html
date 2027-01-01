@@ -980,7 +980,7 @@
           <h2>Download Android APKs</h2>
           <p style="margin-bottom:12px;">Install the native Android app on your phone or update your car stereo launcher.</p>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <a class="btn btn-sm btn-tonal" href="https://github.com/jalay134/drivelite-car-launcher/raw/mobile-v3.0.0/dist/DriveLiteMobile.apk" target="_blank" rel="noopener noreferrer">Phone App APK</a>
+            <a class="btn btn-sm btn-tonal" href="https://github.com/jalay134/drivelite-car-launcher/raw/mobile-v3.0.1/dist/DriveLiteMobile.apk" target="_blank" rel="noopener noreferrer">Phone App APK</a>
             <a class="btn btn-sm" href="https://github.com/jalay134/drivelite-car-launcher/releases/latest" target="_blank" rel="noopener noreferrer">Stereo Launcher APK</a>
           </div>
         </div>
@@ -1045,6 +1045,19 @@
       <div class="modal-actions">
         <button class="btn" id="btn-odo-cancel" style="flex:1;">Cancel</button>
         <button class="btn btn-primary" id="btn-odo-save" style="flex:1;">Save &amp; Sync</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- PIN Verification Modal (Required for Deleting Trip Data) -->
+  <div id="pin-modal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <h3>PIN Required to Delete</h3>
+      <p id="pin-modal-msg">Enter your 6-digit PIN to permanently delete this trip.</p>
+      <input type="password" inputmode="numeric" maxlength="6" autocomplete="off" class="odo-input" id="pin-input" placeholder="••••••" />
+      <div class="modal-actions">
+        <button class="btn" id="btn-pin-cancel" style="flex:1;">Cancel</button>
+        <button class="btn btn-danger" id="btn-pin-confirm" style="flex:1;">Unlock &amp; Delete</button>
       </div>
     </div>
   </div>
