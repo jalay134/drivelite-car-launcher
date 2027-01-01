@@ -1,11 +1,11 @@
 {
-  "name": "DriveLite Mobile",
+  "name": "DriveLite connect",
   "short_name": "DriveLite",
-  "description": "View your synced car stereo trips, routes, start/end locations, and average speeds anywhere.",
+  "description": "View your synced car stereo trips, 6-digit odometer, routes, start/end locations, and average speeds anywhere.",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#070B12",
-  "theme_color": "#0B1120",
+  "background_color": "#030A14",
+  "theme_color": "#030A14",
   "orientation": "portrait-primary",
   "icons": [
     {

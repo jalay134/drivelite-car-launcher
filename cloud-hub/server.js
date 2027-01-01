@@ -321,6 +321,53 @@ app.post('/api/devices/revoke', verifyUser, async (req, res) => {
   }
 });
 
+app.get('/api/odometer', verifyUser, async (req, res) => {
+  try {
+    const uid = req.user.uid;
+    const odoRef = db.collection('users').doc(uid).collection('meta').doc('odometer');
+    const odoSnap = await odoRef.get();
+    let odo = odoSnap.exists ? odoSnap.data() : { baseKm: 0, setAtMs: 0, currentKm: 0, updatedAtMs: 0, source: '' };
+    const setAt = Number(odo.setAtMs) || 0;
+    if (setAt > 0) {
+      const computedKm = await computeOdometerKm(uid, odo);
+      odo = { ...odo, currentKm: computedKm };
+    } else {
+      const tripsSnap = await db.collection('users').doc(uid).collection('trips').get();
+      let totalMeters = 0;
+      tripsSnap.forEach((doc) => {
+        const t = doc.data();
+        if (t && Number(t.meters) > 0) totalMeters += Number(t.meters);
+      });
+      odo = { ...odo, currentKm: Number((totalMeters / 1000).toFixed(2)) };
+    }
+    res.json({ ok: true, odometer: odo });
+  } catch (err) {
+    console.error('get odometer error:', err);
+    res.status(500).json({ error: 'Failed to load odometer' });
+  }
+});
+
+app.post('/api/odometer', verifyUser, async (req, res) => {
+  try {
+    const uid = req.user.uid;
+    const baseKm = clampNum(req.body && req.body.baseKm, 0, 9999999, -1);
+    if (baseKm < 0) return res.status(400).json({ error: 'Invalid odometer reading' });
+    const nowMs = Date.now();
+    const odo = {
+      baseKm: Number(baseKm.toFixed(2)),
+      setAtMs: nowMs,
+      currentKm: Number(baseKm.toFixed(2)),
+      updatedAtMs: nowMs,
+      source: 'web',
+    };
+    await db.collection('users').doc(uid).collection('meta').doc('odometer').set(odo, { merge: false });
+    res.json({ ok: true, odometer: odo });
+  } catch (err) {
+    console.error('set odometer error:', err);
+    res.status(500).json({ error: 'Failed to update odometer' });
+  }
+});
+
 // --- Car Stereo Endpoints (One-time pairing + Scoped Device Token) ---
 
 app.post('/api/pair/exchange', async (req, res) => {
