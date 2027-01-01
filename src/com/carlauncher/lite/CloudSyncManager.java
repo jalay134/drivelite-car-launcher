@@ -183,6 +183,30 @@ public final class CloudSyncManager {
                 try {
                     List<TripStore.TripRecord> unsynced = store.getUnsyncedTrips(30);
                     if (unsynced.isEmpty()) {
+                        // Still sync odometer reading / pull updates from phone app
+                        JSONObject odoReq = new JSONObject();
+                        odoReq.put("trips", new JSONArray());
+                        JSONObject odoObj = buildOdometerPayload(store);
+                        if (odoObj != null) {
+                            odoReq.put("odometer", odoObj);
+                        }
+                        HttpResponse odoResp = postJson(
+                                store.getSyncServerUrl() + "/api/trips/sync",
+                                odoReq.toString(),
+                                store.getSyncDeviceToken()
+                        );
+                        JSONObject odoBody = safeJson(odoResp.body);
+                        if (odoResp.code == 401) {
+                            store.clearCloudPairing();
+                            isSyncing = false;
+                            statusText = "Stereo unlinked from phone app";
+                            emitProgress(app);
+                            postSyncResult(cb, 0, "Stereo was unlinked from your phone app.");
+                            return;
+                        }
+                        if (odoResp.code == 200 && odoBody != null) {
+                            applyReturnedOdometer(store, odoBody);
+                        }
                         store.setLastSyncMs(System.currentTimeMillis());
                         isSyncing = false;
                         currentTripId = "";
@@ -190,10 +214,10 @@ public final class CloudSyncManager {
                         syncedInRun = 0;
                         totalInRun = 0;
                         progressPercent = 100;
-                        statusText = "All trips synced · 100%";
+                        statusText = "All trips & odometer synced · 100%";
                         lastCompletedBannerMs = System.currentTimeMillis();
                         emitProgress(app);
-                        postSyncResult(cb, 0, "All trips are already synced!");
+                        postSyncResult(cb, 0, "All trips & odometer are up to date!");
                         return;
                     }
 
@@ -235,6 +259,12 @@ public final class CloudSyncManager {
 
                         JSONObject req = new JSONObject();
                         req.put("trips", arr);
+                        if (idx == total - 1) {
+                            JSONObject odoObj = buildOdometerPayload(store);
+                            if (odoObj != null) {
+                                req.put("odometer", odoObj);
+                            }
+                        }
 
                         HttpResponse resp = postJson(
                                 store.getSyncServerUrl() + "/api/trips/sync",
@@ -285,6 +315,7 @@ public final class CloudSyncManager {
                             store.markTripsSynced(acks);
                             successCount += acks.size();
                         }
+                        applyReturnedOdometer(store, body);
                         syncedInRun = idx + 1;
                         progressPercent = Math.round((syncedInRun * 100f) / total);
                         statusText = (syncedInRun < total)
@@ -316,6 +347,67 @@ public final class CloudSyncManager {
                 }
             }
         }).start();
+    }
+
+    public static void pushOdometerNow(final Context context, final SyncCallback cb) {
+        final Context app = context.getApplicationContext();
+        final TripStore store = TripStore.get(app);
+        if (!store.isCloudPaired()) {
+            if (cb != null) cb.onResult(0, "Saved locally. Syncs when paired & on Wi-Fi.");
+            return;
+        }
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    JSONObject req = new JSONObject();
+                    req.put("baseKm", store.getOdometerBaseKm());
+                    req.put("setAtMs", store.getOdometerSetAtMs());
+                    HttpResponse resp = postJson(
+                            store.getSyncServerUrl() + "/api/odometer/set",
+                            req.toString(),
+                            store.getSyncDeviceToken()
+                    );
+                    JSONObject body = safeJson(resp.body);
+                    if (resp.code == 200 && body != null) {
+                        applyReturnedOdometer(store, body);
+                        emitProgress(app);
+                        postSyncResult(cb, 1, "Odometer synced to DriveLite Mobile!");
+                    } else {
+                        postSyncResult(cb, 0, "Saved locally — will sync on Wi-Fi.");
+                    }
+                } catch (Exception e) {
+                    postSyncResult(cb, 0, "Saved locally — will sync on Wi-Fi.");
+                }
+            }
+        }).start();
+    }
+
+    private static JSONObject buildOdometerPayload(TripStore store) {
+        if (!store.hasOdometerBase()) return null;
+        try {
+            JSONObject o = new JSONObject();
+            o.put("baseKm", store.getOdometerBaseKm());
+            o.put("setAtMs", store.getOdometerSetAtMs());
+            o.put("currentKm", store.getCurrentOdometerKm());
+            o.put("updatedAtMs", System.currentTimeMillis());
+            return o;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static void applyReturnedOdometer(TripStore store, JSONObject body) {
+        if (body == null) return;
+        JSONObject odo = body.optJSONObject("odometer");
+        if (odo == null) return;
+        double baseKm = odo.optDouble("baseKm", -1.0);
+        long setAtMs = odo.optLong("setAtMs", 0L);
+        double currentKm = odo.optDouble("currentKm", baseKm);
+        if (baseKm >= 0.0 && setAtMs > 0L) {
+            store.applyServerOdometer(baseKm, setAtMs, currentKm);
+        }
+        store.clearOdometerDirty();
     }
 
     private static String buildDeviceName() {

@@ -859,7 +859,11 @@ public class MainActivity extends Activity {
         tvTodayUnit.setText(distUnit);
         int totalTrips = s.completedTrips.size() + 1;
         int todayMax = TripStore.formatSpeed(s.todayMaxKmh, mph);
-        tvTodaySub.setText(totalTrips + (totalTrips == 1 ? " trip" : " trips") + " · Max " + todayMax + " " + speedUnit);
+        String odoPart = store.hasOdometerBase()
+                ? " · ODO " + TripStore.formatOdometer6Digits(store.getCurrentOdometerKm())
+                : "";
+        tvTodaySub.setText(totalTrips + (totalTrips == 1 ? " trip" : " trips")
+                + " · Max " + todayMax + " " + speedUnit + odoPart);
 
         tvTripLabel.setText("TRIP " + s.tripNumber);
         tvTripDist.setText(TripStore.formatDistance(s.tripMeters, mph));
@@ -1594,9 +1598,13 @@ public class MainActivity extends Activity {
         String syncTxt = store.isCloudPaired()
                 ? "Linked (" + store.getSyncAccountLabel() + ")"
                 : "Not paired (Tap to link)";
+        String odoTxt = store.hasOdometerBase()
+                ? TripStore.formatOdometer6Digits(store.getCurrentOdometerKm()) + " km (Tap to edit)"
+                : "Not set (Tap to add)";
 
         String[] items = {
                 "Cloud Sync & Phone App: " + syncTxt,
+                "Odometer Reading: " + odoTxt,
                 "Check for Updates (v" + AppUpdater.getCurrentVersion(this) + ")",
                 "All Apps Drawer",
                 "Screen Off (Show Clock)",
@@ -1617,28 +1625,76 @@ public class MainActivity extends Activity {
                     public void onClick(DialogInterface dialog, int which) {
                         switch (which) {
                             case 0: showCloudSyncDialog(); break;
-                            case 1: checkForUpdates(true); break;
-                            case 2: openAppsDrawer(); break;
-                            case 3: enterClockMode(); break;
-                            case 4: toggleTapToWake(); break;
-                            case 5:
+                            case 1: showSetOdometerDialog(); break;
+                            case 2: checkForUpdates(true); break;
+                            case 3: openAppsDrawer(); break;
+                            case 4: enterClockMode(); break;
+                            case 5: toggleTapToWake(); break;
+                            case 6:
                                 store.setHideStatusBar(!store.isHideStatusBar());
                                 applySystemBarMode();
                                 break;
-                            case 6:
+                            case 7:
                                 store.setUseMph(!store.isUseMph());
                                 refreshGpsUI();
                                 refreshOdometerUI();
                                 break;
-                            case 7: showAutoTripPicker(); break;
-                            case 8: showSwcDialog(); break;
-                            case 9: openHomeChooser(); break;
-                            case 10: confirmResetDay(); break;
-                            case 11: AppLauncher.launchTile(MainActivity.this, AppLauncher.TILE_SETTINGS); break;
+                            case 8: showAutoTripPicker(); break;
+                            case 9: showSwcDialog(); break;
+                            case 10: openHomeChooser(); break;
+                            case 11: confirmResetDay(); break;
+                            case 12: AppLauncher.launchTile(MainActivity.this, AppLauncher.TILE_SETTINGS); break;
                         }
                     }
                 })
                 .setNegativeButton("Close", null)
+                .show();
+    }
+
+    private void showSetOdometerDialog() {
+        final TripStore store = TripStore.get(this);
+        final EditText input = new EditText(this);
+        input.setHint("e.g. 823 or 12450.5");
+        input.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        if (store.hasOdometerBase()) {
+            long whole = Math.round(store.getCurrentOdometerKm());
+            input.setText(String.valueOf(whole));
+            input.setSelection(input.getText().length());
+        }
+        input.setTextColor(Color.WHITE);
+        input.setHintTextColor(0xFF64748B);
+        input.setGravity(Gravity.CENTER);
+        input.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f);
+        input.setPadding(dp(16), dp(16), dp(16), dp(16));
+
+        new AlertDialog.Builder(this, R.style.DarkDialogTheme)
+                .setTitle("Set Car Odometer Reading (km)")
+                .setMessage("Enter your car's current dashboard odometer reading. DriveLite will automatically add distance from every future trip and sync it to DriveLite Mobile.")
+                .setView(input)
+                .setPositiveButton("Save & Sync", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        String raw = input.getText().toString().trim().replace(",", "");
+                        try {
+                            double val = Double.parseDouble(raw);
+                            if (val < 0 || val > 9_999_999) {
+                                Toast.makeText(MainActivity.this, "Please enter a valid km reading.", Toast.LENGTH_SHORT).show();
+                                return;
+                            }
+                            store.setOdometerReading(val);
+                            refreshOdometerUI();
+                            CloudSyncManager.pushOdometerNow(MainActivity.this, new CloudSyncManager.SyncCallback() {
+                                @Override
+                                public void onResult(int syncedCount, String message) {
+                                    Toast.makeText(MainActivity.this, message, Toast.LENGTH_SHORT).show();
+                                }
+                            });
+                        } catch (Exception e) {
+                            Toast.makeText(MainActivity.this, "Please enter a valid number.", Toast.LENGTH_SHORT).show();
+                        }
+                    }
+                })
+                .setNegativeButton("Cancel", null)
                 .show();
     }
 
@@ -1649,10 +1705,14 @@ public class MainActivity extends Activity {
         String lastSyncStr = store.getLastSyncMs() > 0L
                 ? new SimpleDateFormat("d MMM, hh:mm a", Locale.getDefault()).format(new Date(store.getLastSyncMs()))
                 : "Never";
+        String odoLabel = store.hasOdometerBase()
+                ? "Set Odometer Reading (" + TripStore.formatOdometer6Digits(store.getCurrentOdometerKm()) + " km)"
+                : "Set Odometer Reading";
 
         if (!paired) {
             String[] opts = {
                     "Enter 6-Digit Pairing Code",
+                    odoLabel,
                     "How to Get DriveLite Mobile App"
             };
             new AlertDialog.Builder(this, R.style.DarkDialogTheme)
@@ -1662,6 +1722,8 @@ public class MainActivity extends Activity {
                         public void onClick(DialogInterface dialog, int which) {
                             if (which == 0) {
                                 showPairCodeDialog();
+                            } else if (which == 1) {
+                                showSetOdometerDialog();
                             } else {
                                 new AlertDialog.Builder(MainActivity.this, R.style.DarkDialogTheme)
                                         .setTitle("DriveLite Mobile App")
@@ -1686,7 +1748,8 @@ public class MainActivity extends Activity {
                     .show();
         } else {
             String[] opts = {
-                    "Sync Trips Now (" + unsynced + " pending)",
+                    "Sync Trips & Odometer Now (" + unsynced + " pending)",
+                    odoLabel,
                     "Status: " + store.getSyncAccountLabel() + " · Last: " + lastSyncStr,
                     "Pair Different Account",
                     "Unlink This Stereo"
@@ -1698,9 +1761,11 @@ public class MainActivity extends Activity {
                         public void onClick(DialogInterface dialog, int which) {
                             if (which == 0) {
                                 syncNowWithToast();
-                            } else if (which == 2) {
-                                showPairCodeDialog();
+                            } else if (which == 1) {
+                                showSetOdometerDialog();
                             } else if (which == 3) {
+                                showPairCodeDialog();
+                            } else if (which == 4) {
                                 store.clearCloudPairing();
                                 Toast.makeText(MainActivity.this, "Stereo unlinked. Trips stay saved locally.", Toast.LENGTH_SHORT).show();
                             }

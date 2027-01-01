@@ -135,13 +135,42 @@ public final class Models {
         }
     }
 
+    public static final class Odometer {
+        public double baseKm = 0.0;
+        public long setAtMs = 0L;
+        public double currentKm = 0.0;
+        public long updatedAtMs = 0L;
+        public String source = "";
+
+        public static Odometer fromJson(JSONObject o) {
+            Odometer odo = new Odometer();
+            if (o == null) return odo;
+            odo.baseKm = o.optDouble("baseKm", 0.0);
+            odo.setAtMs = o.optLong("setAtMs", 0L);
+            odo.currentKm = o.optDouble("currentKm", odo.baseKm);
+            odo.updatedAtMs = o.optLong("updatedAtMs", 0L);
+            odo.source = o.optString("source", "");
+            return odo;
+        }
+    }
+
     public static final class Dashboard {
         public String displayName = "DriveLite Driver";
         public String email = "";
         public List<Trip> trips = new ArrayList<>();
         public List<StereoDevice> devices = new ArrayList<>();
         public List<SavedPlace> places = new ArrayList<>();
+        public Odometer odometer = new Odometer();
         public long serverTimeMs = 0L;
+
+        public double effectiveOdometerKm() {
+            if (odometer != null && (odometer.setAtMs > 0L || odometer.currentKm > 0.0)) {
+                return odometer.currentKm;
+            }
+            double sumMeters = 0.0;
+            for (Trip t : trips) sumMeters += Math.max(0.0, t.meters);
+            return sumMeters / 1000.0;
+        }
 
         public static Dashboard fromJson(JSONObject o) {
             Dashboard d = new Dashboard();
@@ -171,6 +200,7 @@ public final class Models {
                     if (item != null) d.places.add(SavedPlace.fromJson(item));
                 }
             }
+            d.odometer = Odometer.fromJson(o.optJSONObject("odometer"));
             d.serverTimeMs = o.optLong("serverTimeMs", System.currentTimeMillis());
             return d;
         }

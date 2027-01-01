@@ -79,6 +79,14 @@ public final class ApiClient {
         postAuthed(ctx, "/api/mobile/pair/create", new JSONObject(), cb);
     }
 
+    public static void setOdometer(final Context ctx, final double baseKm, final Callback<JSONObject> cb) {
+        JSONObject b = new JSONObject();
+        try {
+            b.put("baseKm", baseKm);
+        } catch (Exception ignored) {}
+        postAuthed(ctx, "/api/mobile/odometer", b, cb);
+    }
+
     public static void revokeDevice(final Context ctx, final String deviceId, final Callback<JSONObject> cb) {
         JSONObject b = new JSONObject();
         try { b.put("deviceId", deviceId); } catch (Exception ignored) {}

@@ -395,20 +395,23 @@ app.post('/api/trips/sync', verifyDevice, async (req, res) => {
     const deviceId = req.device.deviceId;
     const deviceName = req.device.deviceName || 'Car Stereo';
     const trips = req.body && Array.isArray(req.body.trips) ? req.body.trips.slice(0, 20) : [];
+    const incomingOdo = req.body && req.body.odometer && typeof req.body.odometer === 'object' ? req.body.odometer : null;
 
-    if (trips.length === 0) {
+    if (trips.length === 0 && !incomingOdo) {
       return res.json({ synced: [], serverTimeMs: Date.now() });
     }
 
     // Load saved user place nicknames (Home, Office, etc.) once per sync batch
-    const placesSnap = await db.collection('users').doc(uid).collection('places').get();
+    const placesSnap = trips.length > 0 ? await db.collection('users').doc(uid).collection('places').get() : null;
     const savedPlaces = [];
-    placesSnap.forEach((doc) => {
-      const p = doc.data();
-      if (p && p.label && validCoord(p.lat, p.lon)) {
-        savedPlaces.push({ label: p.label, lat: p.lat, lon: p.lon });
-      }
-    });
+    if (placesSnap) {
+      placesSnap.forEach((doc) => {
+        const p = doc.data();
+        if (p && p.label && validCoord(p.lat, p.lon)) {
+          savedPlaces.push({ label: p.label, lat: p.lat, lon: p.lon });
+        }
+      });
+    }
 
     const synced = [];
     for (const raw of trips) {
@@ -486,15 +489,85 @@ app.post('/api/trips/sync', verifyDevice, async (req, res) => {
     }
 
     const nowMs = Date.now();
+    // Reconcile odometer reading (newer manual set wins; otherwise advance by trip km)
+    const odoRef = db.collection('users').doc(uid).collection('meta').doc('odometer');
+    const odoSnap = await odoRef.get();
+    let odo = odoSnap.exists ? odoSnap.data() : { baseKm: 0, setAtMs: 0, currentKm: 0, updatedAtMs: 0, source: '' };
+
+    if (incomingOdo) {
+      const inBase = clampNum(incomingOdo.baseKm, 0, 9999999, -1);
+      const inSetAt = Math.max(0, Math.round(Number(incomingOdo.setAtMs) || 0));
+      const inCurr = clampNum(incomingOdo.currentKm, 0, 9999999, -1);
+      if (inSetAt > Number(odo.setAtMs || 0) && inBase >= 0) {
+        odo = {
+          baseKm: Number(inBase.toFixed(2)),
+          setAtMs: inSetAt,
+          currentKm: Number(Math.max(inBase, inCurr >= 0 ? inCurr : inBase).toFixed(2)),
+          updatedAtMs: nowMs,
+          source: 'stereo',
+        };
+      } else if (inCurr > Number(odo.currentKm || 0) && inSetAt === Number(odo.setAtMs || 0)) {
+        odo.currentKm = Number(inCurr.toFixed(2));
+        odo.updatedAtMs = nowMs;
+      }
+      await odoRef.set(odo, { merge: true });
+    } else if (trips.length > 0 && Number(odo.setAtMs || 0) > 0) {
+      const computedKm = await computeOdometerKm(uid, odo);
+      if (computedKm > Number(odo.currentKm || 0)) {
+        odo.currentKm = computedKm;
+        odo.updatedAtMs = nowMs;
+        await odoRef.set(odo, { merge: true });
+      }
+    }
+
     await db.collection('users').doc(uid).collection('devices').doc(deviceId)
       .set({ lastSyncMs: nowMs }, { merge: true });
     await db.collection('device_tokens').doc(req.device.tokenHash)
       .set({ lastSyncMs: nowMs }, { merge: true });
 
-    res.json({ synced, serverTimeMs: nowMs });
+    res.json({ synced, odometer: odo, serverTimeMs: nowMs });
   } catch (err) {
     console.error('trips/sync error:', err);
     res.status(500).json({ error: 'Trip sync failed' });
+  }
+});
+
+async function computeOdometerKm(uid, odo) {
+  const baseKm = Number(odo && odo.baseKm) || 0;
+  const setAtMs = Number(odo && odo.setAtMs) || 0;
+  const storedCurr = Number(odo && odo.currentKm) || baseKm;
+  if (setAtMs <= 0) return Number(storedCurr.toFixed(2));
+  const tripsSnap = await db.collection('users').doc(uid).collection('trips')
+    .where('endMs', '>', setAtMs)
+    .get();
+  let extraMeters = 0;
+  tripsSnap.forEach((doc) => {
+    const t = doc.data();
+    if (t && Number(t.meters) > 0 && Number(t.startMs) >= setAtMs - 60_000) {
+      extraMeters += Number(t.meters);
+    }
+  });
+  return Number(Math.max(storedCurr, baseKm + extraMeters / 1000).toFixed(2));
+}
+
+app.post('/api/odometer/set', verifyDevice, async (req, res) => {
+  try {
+    const uid = req.device.uid;
+    const baseKm = clampNum(req.body && req.body.baseKm, 0, 9999999, -1);
+    const setAtMs = Math.max(0, Math.round(Number(req.body && req.body.setAtMs) || Date.now()));
+    if (baseKm < 0) return res.status(400).json({ error: 'Invalid odometer reading' });
+    const odo = {
+      baseKm: Number(baseKm.toFixed(2)),
+      setAtMs,
+      currentKm: Number(baseKm.toFixed(2)),
+      updatedAtMs: Date.now(),
+      source: 'stereo',
+    };
+    await db.collection('users').doc(uid).collection('meta').doc('odometer').set(odo, { merge: false });
+    res.json({ ok: true, odometer: odo });
+  } catch (err) {
+    console.error('odometer/set error:', err);
+    res.status(500).json({ error: 'Failed to save odometer reading' });
   }
 });
 
@@ -621,11 +694,12 @@ app.post('/api/mobile/exchange', async (req, res) => {
 app.get('/api/mobile/dashboard', verifyMobile, async (req, res) => {
   try {
     const uid = req.mobile.uid;
-    const [profileSnap, tripsSnap, devicesSnap, placesSnap] = await Promise.all([
+    const [profileSnap, tripsSnap, devicesSnap, placesSnap, odoSnap] = await Promise.all([
       db.collection('users').doc(uid).get(),
       db.collection('users').doc(uid).collection('trips').orderBy('startMs', 'desc').limit(200).get(),
       db.collection('users').doc(uid).collection('devices').get(),
       db.collection('users').doc(uid).collection('places').get(),
+      db.collection('users').doc(uid).collection('meta').doc('odometer').get(),
     ]);
 
     const trips = [];
@@ -674,6 +748,22 @@ app.get('/api/mobile/dashboard', verifyMobile, async (req, res) => {
       });
     });
 
+    // Compute live odometer: base reading + km from synced trips recorded after setAtMs
+    let odo = odoSnap.exists ? odoSnap.data() : { baseKm: 0, setAtMs: 0, currentKm: 0, updatedAtMs: 0, source: '' };
+    const setAt = Number(odo.setAtMs) || 0;
+    if (setAt > 0) {
+      let extraMeters = 0;
+      for (const t of trips) {
+        if (t.endMs > setAt && t.startMs >= setAt - 60_000) extraMeters += t.meters;
+      }
+      const computed = Number(Math.max(Number(odo.currentKm) || 0, (Number(odo.baseKm) || 0) + extraMeters / 1000).toFixed(2));
+      odo = { ...odo, currentKm: computed };
+    } else {
+      let totalMeters = 0;
+      for (const t of trips) totalMeters += t.meters;
+      odo = { ...odo, currentKm: Number((totalMeters / 1000).toFixed(2)) };
+    }
+
     const pData = profileSnap.exists ? profileSnap.data() : {};
     res.json({
       profile: {
@@ -682,6 +772,7 @@ app.get('/api/mobile/dashboard', verifyMobile, async (req, res) => {
         email: pData.email || '',
         photoURL: pData.photoURL || '',
       },
+      odometer: odo,
       trips,
       devices,
       places,
@@ -690,6 +781,27 @@ app.get('/api/mobile/dashboard', verifyMobile, async (req, res) => {
   } catch (err) {
     console.error('mobile/dashboard error:', err);
     res.status(500).json({ error: 'Failed to load dashboard data.' });
+  }
+});
+
+app.post('/api/mobile/odometer', verifyMobile, async (req, res) => {
+  try {
+    const uid = req.mobile.uid;
+    const baseKm = clampNum(req.body && req.body.baseKm, 0, 9999999, -1);
+    if (baseKm < 0) return res.status(400).json({ error: 'Invalid odometer reading' });
+    const nowMs = Date.now();
+    const odo = {
+      baseKm: Number(baseKm.toFixed(2)),
+      setAtMs: nowMs,
+      currentKm: Number(baseKm.toFixed(2)),
+      updatedAtMs: nowMs,
+      source: 'mobile',
+    };
+    await db.collection('users').doc(uid).collection('meta').doc('odometer').set(odo, { merge: false });
+    res.json({ ok: true, odometer: odo });
+  } catch (err) {
+    console.error('mobile/odometer error:', err);
+    res.status(500).json({ error: 'Failed to update odometer' });
   }
 });
 

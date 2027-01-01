@@ -61,6 +61,11 @@ public final class TripStore {
     private static final String KEY_SYNC_ACCOUNT_LABEL = "sync_account_label";
     private static final String KEY_SYNC_LAST_MS = "sync_last_ms";
 
+    private static final String KEY_ODO_BASE_KM = "odo_base_km";
+    private static final String KEY_ODO_SET_AT_MS = "odo_set_at_ms";
+    private static final String KEY_ODO_METERS_SINCE_SET = "odo_meters_since_set";
+    private static final String KEY_ODO_DIRTY = "odo_dirty";
+
     public static final double KM_TO_MILES = 0.621371;
     public static final double METERS_PER_KM = 1000.0;
     private static final int MAX_HISTORY_TRIPS = 60;
@@ -347,7 +352,7 @@ public final class TripStore {
         if (speedKmh > tripMax) tripMax = speedKmh;
         if (speedKmh > todayMax) todayMax = speedKmh;
 
-        prefs.edit()
+        SharedPreferences.Editor ed = prefs.edit()
                 .putLong(KEY_TODAY_METERS, Double.doubleToRawLongBits(todayMeters))
                 .putLong(KEY_TRIP_METERS, Double.doubleToRawLongBits(tripMeters))
                 .putLong(KEY_TRIP_START_MS, tripStart)
@@ -361,8 +366,13 @@ public final class TripStore {
                 .putString(KEY_TRIP_ROUTE_JSON, routeJson)
                 .putLong(KEY_LAST_ROUTE_LAT, Double.doubleToRawLongBits(lastRLat))
                 .putLong(KEY_LAST_ROUTE_LON, Double.doubleToRawLongBits(lastRLon))
-                .putLong(KEY_LAST_ROUTE_MS, lastRMs)
-                .apply();
+                .putLong(KEY_LAST_ROUTE_MS, lastRMs);
+        if (deltaMeters > 0.0 && prefs.getLong(KEY_ODO_SET_AT_MS, 0L) > 0L) {
+            double odoSince = Double.longBitsToDouble(prefs.getLong(KEY_ODO_METERS_SINCE_SET, 0L));
+            ed.putLong(KEY_ODO_METERS_SINCE_SET, Double.doubleToRawLongBits(odoSince + deltaMeters));
+            ed.putBoolean(KEY_ODO_DIRTY, true);
+        }
+        ed.apply();
     }
 
     private static boolean isValidCoord(double lat, double lon) {
@@ -634,6 +644,72 @@ public final class TripStore {
 
     public void setLastSyncMs(long ms) {
         prefs.edit().putLong(KEY_SYNC_LAST_MS, ms).apply();
+    }
+
+    // --- Car Odometer Reading & Auto-Update ---
+
+    public boolean hasOdometerBase() {
+        return prefs.getLong(KEY_ODO_SET_AT_MS, 0L) > 0L;
+    }
+
+    public double getOdometerBaseKm() {
+        return Double.longBitsToDouble(prefs.getLong(KEY_ODO_BASE_KM, 0L));
+    }
+
+    public long getOdometerSetAtMs() {
+        return prefs.getLong(KEY_ODO_SET_AT_MS, 0L);
+    }
+
+    public double getCurrentOdometerKm() {
+        double base = getOdometerBaseKm();
+        double extraMeters = Double.longBitsToDouble(prefs.getLong(KEY_ODO_METERS_SINCE_SET, 0L));
+        return Math.max(0.0, base + (extraMeters / METERS_PER_KM));
+    }
+
+    public void setOdometerReading(double km) {
+        double cleanKm = Math.max(0.0, Math.min(9_999_999.0, km));
+        long now = System.currentTimeMillis();
+        prefs.edit()
+                .putLong(KEY_ODO_BASE_KM, Double.doubleToRawLongBits(cleanKm))
+                .putLong(KEY_ODO_SET_AT_MS, now)
+                .putLong(KEY_ODO_METERS_SINCE_SET, Double.doubleToRawLongBits(0.0))
+                .putBoolean(KEY_ODO_DIRTY, true)
+                .apply();
+    }
+
+    public boolean isOdometerDirty() {
+        return prefs.getBoolean(KEY_ODO_DIRTY, false);
+    }
+
+    public void clearOdometerDirty() {
+        prefs.edit().putBoolean(KEY_ODO_DIRTY, false).apply();
+    }
+
+    public synchronized void applyServerOdometer(double baseKm, long setAtMs, double currentKm) {
+        if (baseKm < 0.0 || setAtMs <= 0L) return;
+        long localSetAt = prefs.getLong(KEY_ODO_SET_AT_MS, 0L);
+        if (setAtMs > localSetAt) {
+            double extraKm = Math.max(0.0, currentKm - baseKm);
+            prefs.edit()
+                    .putLong(KEY_ODO_BASE_KM, Double.doubleToRawLongBits(baseKm))
+                    .putLong(KEY_ODO_SET_AT_MS, setAtMs)
+                    .putLong(KEY_ODO_METERS_SINCE_SET, Double.doubleToRawLongBits(extraKm * METERS_PER_KM))
+                    .putBoolean(KEY_ODO_DIRTY, false)
+                    .apply();
+        } else if (setAtMs == localSetAt) {
+            double localCurr = getCurrentOdometerKm();
+            if (currentKm > localCurr + 0.05) {
+                double extraKm = Math.max(0.0, currentKm - getOdometerBaseKm());
+                prefs.edit()
+                        .putLong(KEY_ODO_METERS_SINCE_SET, Double.doubleToRawLongBits(extraKm * METERS_PER_KM))
+                        .apply();
+            }
+        }
+    }
+
+    public static String formatOdometer6Digits(double km) {
+        long whole = Math.max(0L, Math.round(km));
+        return String.format(Locale.US, "%06d", whole);
     }
 
     // --- Existing Settings ---

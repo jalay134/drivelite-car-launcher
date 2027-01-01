@@ -17,22 +17,22 @@ import android.widget.TextView;
  * Material 3 Dark design system helper factory (cards, tonal pills, ripples, typography).
  */
 public final class M3 {
-    public static final int BG = 0xFF0B0F17;
-    public static final int SURFACE = 0xFF111827;
-    public static final int CARD = 0xFF162033;
-    public static final int CARD_HIGH = 0xFF1E2C45;
-    public static final int OUTLINE = 0xFF24344F;
-    public static final int PRIMARY = 0xFF38BDF8;
-    public static final int PRIMARY_CONT = 0xFF173252;
-    public static final int SECONDARY = 0xFF818CF8;
+    public static final int BG = 0xFF040B15;
+    public static final int SURFACE = 0xFF06101E;
+    public static final int CARD = 0xFF09182B;
+    public static final int CARD_HIGH = 0xFF0F243D;
+    public static final int OUTLINE = 0xFF2A4668;
+    public static final int PRIMARY = 0xFF2EA8FF;
+    public static final int PRIMARY_CONT = 0xFF102B4A;
+    public static final int SECONDARY = 0xFF38BDF8;
     public static final int TEXT = 0xFFF8FAFC;
-    public static final int MUTED = 0xFF94A3B8;
-    public static final int SUBTLE = 0xFF64748B;
-    public static final int SUCCESS = 0xFF4ADE80;
-    public static final int SUCCESS_CONT = 0xFF143326;
+    public static final int MUTED = 0xFF8DA4BE;
+    public static final int SUBTLE = 0xFF56708E;
+    public static final int SUCCESS = 0xFF22E58B;
+    public static final int SUCCESS_CONT = 0xFF0D3326;
     public static final int WARNING = 0xFFFBBF24;
-    public static final int ERROR = 0xFFF87171;
-    public static final int ERROR_CONT = 0xFF3B181E;
+    public static final int ERROR = 0xFFFF5A5F;
+    public static final int ERROR_CONT = 0xFF3B161A;
 
     private M3() {}
 

@@ -13,7 +13,11 @@ import android.os.Handler;
 import android.os.Looper;
 import android.text.Editable;
 import android.text.InputType;
+import android.text.SpannableString;
+import android.text.Spanned;
 import android.text.TextWatcher;
+import android.text.style.ForegroundColorSpan;
+import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -29,21 +33,23 @@ import android.widget.Toast;
 import org.json.JSONObject;
 
 import java.text.SimpleDateFormat;
-import java.util.ArrayList;
 import java.util.Date;
-import java.util.List;
 import java.util.Locale;
 
 /**
- * DriveLite Mobile v2.0.0 — Full NATIVE Material 3 Android Companion App.
- * Zero WebView! Native screens, cards, ripple feedback, bottom nav with pill indicator,
- * interactive OpenStreetMap Canvas map, instant offline cache, 6-digit stereo pairing,
- * saved place nicknames, and Google Sign-In via one-time OAuth deep-link handoff.
+ * DriveLite Mobile v3.0.0 — 100% Native Android Companion App
+ * Suzuki Connect-inspired dark midnight UI featuring:
+ *  - User's Maruti Suzuki Dzire ZXi+ rear photo on perspective highway + glowing route
+ *  - Classic 6-digit Odometer reading (two-way sync with stereo + auto-increment from trips)
+ *  - Fuel level / range intentionally dismissed per user preference
+ *  - Circular Avg Speed dial gauge with radial ticks
+ *  - Interactive dark OpenStreetMap Trip Details, 6-digit stereo pairing & saved places
  */
 public class MainActivity extends Activity {
     private static final int TAB_HOME = 0;
     private static final int TAB_TRIPS = 1;
     private static final int TAB_GARAGE = 2;
+    private static final int TAB_SETTINGS = 3;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private Models.Dashboard dashboard = new Models.Dashboard();
@@ -51,6 +57,8 @@ public class MainActivity extends Activity {
     private String activeFilter = "all";
     private String searchQuery = "";
     private boolean isRefreshing = false;
+    private String lastSyncSubtitle = "Checking sync...";
+    private int lastSyncColor = 0xFF22E58B;
 
     private String currentPairCode = "";
     private long pairCodeExpiresMs = 0L;
@@ -61,12 +69,8 @@ public class MainActivity extends Activity {
     private FrameLayout rootFrame;
     private LinearLayout mainScaffold;
     private FrameLayout contentHost;
-    private TextView tvSyncStrip;
-    private ProgressBar pbSyncStrip;
-    private TextView tvHeaderTitle;
-    private TextView[] navLabels = new TextView[3];
-    private View[] navPills = new View[3];
-    private ImageView[] navIcons = new ImageView[3];
+    private ImageView[] navIcons = new ImageView[4];
+    private View[] navDots = new View[4];
 
     private final Runnable pairCountdownRunnable = new Runnable() {
         @Override
@@ -88,11 +92,11 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        getWindow().setStatusBarColor(M3.BG);
-        getWindow().setNavigationBarColor(M3.SURFACE);
+        getWindow().setStatusBarColor(0xFF030A14);
+        getWindow().setNavigationBarColor(0xFF040C17);
 
         rootFrame = new FrameLayout(this);
-        rootFrame.setBackgroundColor(M3.BG);
+        rootFrame.setBackground(midnightBg());
         setContentView(rootFrame);
 
         handleAuthDeepLink(getIntent());
@@ -100,6 +104,7 @@ public class MainActivity extends Activity {
         if (MobileStore.get(this).isSignedIn()) {
             Models.Dashboard cached = MobileStore.get(this).loadCachedDashboard();
             if (cached != null) dashboard = cached;
+            updateSyncStatusLabel(false, null);
             showMainApp();
             refreshDashboard(false);
         } else {
@@ -128,6 +133,13 @@ public class MainActivity extends Activity {
         handler.removeCallbacks(pairCountdownRunnable);
     }
 
+    private GradientDrawable midnightBg() {
+        return new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{0xFF030912, 0xFF071324, 0xFF050F1E, 0xFF030A14}
+        );
+    }
+
     private void handleAuthDeepLink(Intent intent) {
         if (intent == null || intent.getData() == null) return;
         Uri data = intent.getData();
@@ -143,7 +155,7 @@ public class MainActivity extends Activity {
         ApiClient.exchangeAuthCode(this, code, new ApiClient.Callback<JSONObject>() {
             @Override
             public void onSuccess(JSONObject res) {
-                Toast.makeText(MainActivity.this, "Welcome to DriveLite Mobile!", Toast.LENGTH_SHORT).show();
+                Toast.makeText(MainActivity.this, "Welcome to DriveLite connect!", Toast.LENGTH_SHORT).show();
                 showMainApp();
                 refreshDashboard(true);
             }
@@ -160,7 +172,7 @@ public class MainActivity extends Activity {
     }
 
     // =========================================================================
-    // WELCOME / SIGN-IN SCREEN (Material 3 Dark)
+    // WELCOME / SIGN-IN SCREEN
     // =========================================================================
 
     private void showWelcomeScreen() {
@@ -169,97 +181,105 @@ public class MainActivity extends Activity {
 
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
-        scroll.setBackgroundColor(M3.BG);
+        scroll.setBackground(midnightBg());
 
         LinearLayout wrap = new LinearLayout(this);
         wrap.setOrientation(LinearLayout.VERTICAL);
         wrap.setGravity(Gravity.CENTER_HORIZONTAL);
-        wrap.setPadding(M3.dp(this, 22), M3.dp(this, 36), M3.dp(this, 22), M3.dp(this, 28));
+        wrap.setPadding(M3.dp(this, 24), M3.dp(this, 44), M3.dp(this, 24), M3.dp(this, 32));
         scroll.addView(wrap);
 
-        ImageView logo = new ImageView(this);
-        logo.setImageResource(R.drawable.ic_launcher);
-        LinearLayout.LayoutParams lLp = new LinearLayout.LayoutParams(M3.dp(this, 72), M3.dp(this, 72));
-        lLp.bottomMargin = M3.dp(this, 16);
-        wrap.addView(logo, lLp);
+        wrap.addView(buildBrandLockup("Your Car · Connected", M3.PRIMARY));
 
-        TextView badge = M3.pillChip(this, "MATERIAL 3 · CLOUD SYNC", M3.PRIMARY, M3.PRIMARY_CONT);
-        wrap.addView(badge);
+        ImageView carHero = new ImageView(this);
+        carHero.setImageResource(R.drawable.car_dzire);
+        carHero.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
+                M3.dp(this, 230), M3.dp(this, 210));
+        cLp.topMargin = M3.dp(this, 22);
+        wrap.addView(carHero, cLp);
 
-        TextView title = M3.label(this, "Every drive,\nmapped & synced.", 32f, M3.TEXT, true);
-        title.setGravity(Gravity.CENTER);
-        title.setLineSpacing(M3.dp(this, 2), 1f);
-        LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(
+        TextView headline = M3.label(this, "Every drive,\nodometer & route synced.", 26f, M3.TEXT, true);
+        headline.setGravity(Gravity.CENTER);
+        headline.setLineSpacing(M3.dp(this, 3), 1f);
+        LinearLayout.LayoutParams hLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        tLp.topMargin = M3.dp(this, 14);
-        wrap.addView(title, tLp);
+        hLp.topMargin = M3.dp(this, 10);
+        wrap.addView(headline, hLp);
 
         TextView sub = M3.label(this,
-                "View every trip from your DriveLite car stereo with real interactive maps, start & end locations, and average speeds.",
-                14.5f, M3.MUTED, false);
+                "Track live odometer updates, average speeds, start & end locations, and interactive maps synced automatically from your car stereo.",
+                13.5f, M3.MUTED, false);
         sub.setGravity(Gravity.CENTER);
-        sub.setLineSpacing(M3.dp(this, 4), 1f);
+        sub.setLineSpacing(M3.dp(this, 3), 1f);
         LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         sLp.topMargin = M3.dp(this, 10);
         wrap.addView(sub, sLp);
 
-        // Native route preview hero card
-        LinearLayout preview = new LinearLayout(this);
-        preview.setOrientation(LinearLayout.VERTICAL);
-        preview.setBackground(M3.cardBg(this, M3.CARD, M3.OUTLINE, 22f));
-        preview.setPadding(M3.dp(this, 14), M3.dp(this, 14), M3.dp(this, 14), M3.dp(this, 14));
-        MiniRouteView demo = new MiniRouteView(this);
-        Models.Trip sample = new Models.Trip();
-        sample.routeJson = "[[23.020,72.580],[23.025,72.590],[23.038,72.595],[23.046,72.612],[23.058,72.620]]";
-        sample.startLat = 23.020; sample.startLon = 72.580;
-        sample.endLat = 23.058; sample.endLon = 72.620;
-        demo.setTrip(sample);
-        preview.addView(demo, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, M3.dp(this, 128)));
-        LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        pLp.topMargin = M3.dp(this, 22);
-        wrap.addView(preview, pLp);
-
-        // Primary Google Sign-In button
         TextView btnGoogle = M3.primaryButton(this, "Continue with Google");
         btnGoogle.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { openGoogleAuthHandoff(); }
         });
         LinearLayout.LayoutParams gLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        gLp.topMargin = M3.dp(this, 24);
+        gLp.topMargin = M3.dp(this, 26);
         wrap.addView(btnGoogle, gLp);
 
-        // Secondary 6-digit handoff code option
         TextView btnCode = M3.tonalButton(this, "Enter 6-Digit Sign-In Code", M3.TEXT, M3.CARD_HIGH);
         btnCode.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { promptAuthCode(); }
         });
-        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams cdLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        cLp.topMargin = M3.dp(this, 10);
-        wrap.addView(btnCode, cLp);
+        cdLp.topMargin = M3.dp(this, 10);
+        wrap.addView(btnCode, cdLp);
 
-        // Feature highlights card
         LinearLayout feats = new LinearLayout(this);
         feats.setOrientation(LinearLayout.VERTICAL);
-        feats.setBackground(M3.cardBg(this, M3.SURFACE, M3.OUTLINE, 18f));
+        feats.setBackground(M3.cardBg(this, 0xCC09182B, M3.OUTLINE, 18f));
         feats.setPadding(M3.dp(this, 16), M3.dp(this, 14), M3.dp(this, 16), M3.dp(this, 14));
-        feats.addView(M3.label(this, "✓  100% Native Material 3 Android App", 13f, M3.TEXT, false));
-        TextView f2 = M3.label(this, "✓  Interactive dark OpenStreetMap route view", 13f, M3.TEXT, false);
+        feats.addView(M3.label(this, "✓  Classic 6-digit odometer synced with stereo", 13f, M3.TEXT, false));
+        TextView f2 = M3.label(this, "✓  Auto-updates total km after every trip", 13f, M3.TEXT, false);
         f2.setPadding(0, M3.dp(this, 6), 0, 0);
         feats.addView(f2);
-        TextView f3 = M3.label(this, "✓  Offline cache + instant 6-digit stereo pairing", 13f, M3.TEXT, false);
+        TextView f3 = M3.label(this, "✓  Interactive dark OpenStreetMap route view", 13f, M3.TEXT, false);
         f3.setPadding(0, M3.dp(this, 6), 0, 0);
         feats.addView(f3);
         LinearLayout.LayoutParams flLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        flLp.topMargin = M3.dp(this, 20);
+        flLp.topMargin = M3.dp(this, 22);
         wrap.addView(feats, flLp);
 
         rootFrame.addView(scroll);
+    }
+
+    private LinearLayout buildBrandLockup(String subtitleText, int subtitleColor) {
+        LinearLayout center = new LinearLayout(this);
+        center.setOrientation(LinearLayout.VERTICAL);
+        center.setGravity(Gravity.CENTER_HORIZONTAL);
+
+        TextView topWord = M3.label(this, "DRIVELITE", 10.5f, 0xFFD9E6F5, true);
+        topWord.setLetterSpacing(0.22f);
+        topWord.setIncludeFontPadding(false);
+        center.addView(topWord);
+
+        TextView botWord = M3.label(this, "connect", 21.5f, Color.WHITE, true);
+        botWord.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+        botWord.setIncludeFontPadding(false);
+        LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bLp.topMargin = -M3.dp(this, 3);
+        center.addView(botWord, bLp);
+
+        if (subtitleText != null && !subtitleText.isEmpty()) {
+            TextView sub = M3.label(this, subtitleText, 12f, subtitleColor, false);
+            LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            sLp.topMargin = M3.dp(this, 2);
+            center.addView(sub, sLp);
+        }
+        return center;
     }
 
     private void openGoogleAuthHandoff() {
@@ -303,7 +323,7 @@ public class MainActivity extends Activity {
     }
 
     // =========================================================================
-    // MAIN NATIVE MATERIAL 3 SHELL (Top App Bar + Content + Bottom Nav)
+    // MAIN SHELL (Content Host + Sleek Dark Bottom Navigation Bar)
     // =========================================================================
 
     private void showMainApp() {
@@ -311,130 +331,75 @@ public class MainActivity extends Activity {
 
         mainScaffold = new LinearLayout(this);
         mainScaffold.setOrientation(LinearLayout.VERTICAL);
-        mainScaffold.setBackgroundColor(M3.BG);
+        mainScaffold.setBackground(midnightBg());
 
-        // Top App Bar
-        LinearLayout topBar = new LinearLayout(this);
-        topBar.setOrientation(LinearLayout.HORIZONTAL);
-        topBar.setGravity(Gravity.CENTER_VERTICAL);
-        topBar.setBackgroundColor(M3.BG);
-        topBar.setPadding(M3.dp(this, 18), M3.dp(this, 14), M3.dp(this, 14), M3.dp(this, 10));
-
-        ImageView ico = new ImageView(this);
-        ico.setImageResource(R.drawable.ic_launcher);
-        LinearLayout.LayoutParams iLp = new LinearLayout.LayoutParams(M3.dp(this, 34), M3.dp(this, 34));
-        iLp.rightMargin = M3.dp(this, 12);
-        topBar.addView(ico, iLp);
-
-        tvHeaderTitle = M3.label(this, "DriveLite", 21f, M3.TEXT, true);
-        topBar.addView(tvHeaderTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        ImageView btnRefresh = new ImageView(this);
-        btnRefresh.setImageResource(R.drawable.ic_refresh);
-        btnRefresh.setColorFilter(M3.TEXT);
-        int rp = M3.dp(this, 9);
-        btnRefresh.setPadding(rp, rp, rp, rp);
-        btnRefresh.setBackground(M3.circleRipple(this, M3.CARD, M3.OUTLINE));
-        btnRefresh.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { refreshDashboard(true); }
-        });
-        LinearLayout.LayoutParams refLp = new LinearLayout.LayoutParams(M3.dp(this, 40), M3.dp(this, 40));
-        refLp.rightMargin = M3.dp(this, 8);
-        topBar.addView(btnRefresh, refLp);
-
-        String initials = getInitials(MobileStore.get(this).getDisplayName());
-        TextView avatar = M3.label(this, initials, 13f, Color.WHITE, true);
-        avatar.setGravity(Gravity.CENTER);
-        avatar.setBackground(M3.circleRipple(this, 0xFF6366F1, 0));
-        avatar.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { switchTab(TAB_GARAGE); }
-        });
-        topBar.addView(avatar, new LinearLayout.LayoutParams(M3.dp(this, 38), M3.dp(this, 38)));
-        mainScaffold.addView(topBar);
-
-        // Live Sync Status Bar strip
-        LinearLayout syncWrap = new LinearLayout(this);
-        syncWrap.setOrientation(LinearLayout.VERTICAL);
-        syncWrap.setPadding(M3.dp(this, 18), 0, M3.dp(this, 18), M3.dp(this, 6));
-        tvSyncStrip = M3.label(this, "✓ Synced · All trips up to date", 11.5f, M3.SUCCESS, true);
-        syncWrap.addView(tvSyncStrip);
-        pbSyncStrip = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        pbSyncStrip.setMax(100);
-        pbSyncStrip.setProgress(100);
-        pbSyncStrip.setVisibility(View.GONE);
-        LinearLayout.LayoutParams spbLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, M3.dp(this, 3));
-        spbLp.topMargin = M3.dp(this, 4);
-        syncWrap.addView(pbSyncStrip, spbLp);
-        mainScaffold.addView(syncWrap);
-
-        // Content host
         contentHost = new FrameLayout(this);
         mainScaffold.addView(contentHost, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        // Material 3 Bottom Navigation Bar with pill indicator
+        // Thin hairline divider above bottom bar
+        View navLine = new View(this);
+        navLine.setBackgroundColor(0xFF13263D);
+        mainScaffold.addView(navLine, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, M3.dp(this, 1)));
+
+        // Minimal Suzuki Connect bottom icon bar (4 icons)
         LinearLayout navBar = new LinearLayout(this);
         navBar.setOrientation(LinearLayout.HORIZONTAL);
-        navBar.setBackgroundColor(M3.SURFACE);
-        navBar.setPadding(M3.dp(this, 8), M3.dp(this, 10), M3.dp(this, 8), M3.dp(this, 12));
-        navBar.addView(buildNavItem(TAB_HOME, "Home", R.drawable.ic_nav_home));
-        navBar.addView(buildNavItem(TAB_TRIPS, "Trips", R.drawable.ic_nav_trips));
-        navBar.addView(buildNavItem(TAB_GARAGE, "Garage", R.drawable.ic_nav_garage));
+        navBar.setBackgroundColor(0xFF040C17);
+        navBar.setPadding(M3.dp(this, 6), M3.dp(this, 11), M3.dp(this, 6), M3.dp(this, 13));
+        navBar.addView(buildNavItem(TAB_HOME, R.drawable.ic_nav_home));
+        navBar.addView(buildNavItem(TAB_TRIPS, R.drawable.ic_nav_trips));
+        navBar.addView(buildNavItem(TAB_GARAGE, R.drawable.ic_nav_garage));
+        navBar.addView(buildNavItem(TAB_SETTINGS, R.drawable.ic_settings));
         mainScaffold.addView(navBar);
 
         rootFrame.addView(mainScaffold);
         switchTab(activeTab);
     }
 
-    private View buildNavItem(final int tabIdx, String text, int iconRes) {
+    private View buildNavItem(final int tabIdx, int iconRes) {
         LinearLayout item = new LinearLayout(this);
         item.setOrientation(LinearLayout.VERTICAL);
         item.setGravity(Gravity.CENTER);
         item.setClickable(true);
         item.setFocusable(true);
+        item.setPadding(0, M3.dp(this, 2), 0, M3.dp(this, 2));
         item.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { switchTab(tabIdx); }
         });
 
-        FrameLayout pill = new FrameLayout(this);
-        LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(M3.dp(this, 62), M3.dp(this, 32));
         ImageView iv = new ImageView(this);
         iv.setImageResource(iconRes);
-        FrameLayout.LayoutParams ivLp = new FrameLayout.LayoutParams(M3.dp(this, 22), M3.dp(this, 22), Gravity.CENTER);
-        pill.addView(iv, ivLp);
-        item.addView(pill, pLp);
+        LinearLayout.LayoutParams ivLp = new LinearLayout.LayoutParams(M3.dp(this, 24), M3.dp(this, 24));
+        item.addView(iv, ivLp);
 
-        TextView lbl = M3.label(this, text, 11.5f, M3.MUTED, true);
-        LinearLayout.LayoutParams lLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lLp.topMargin = M3.dp(this, 4);
-        item.addView(lbl, lLp);
+        View dot = new View(this);
+        GradientDrawable dg = new GradientDrawable();
+        dg.setShape(GradientDrawable.OVAL);
+        dg.setColor(M3.PRIMARY);
+        dot.setBackground(dg);
+        LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(M3.dp(this, 4), M3.dp(this, 4));
+        dLp.topMargin = M3.dp(this, 4);
+        item.addView(dot, dLp);
 
-        navPills[tabIdx] = pill;
         navIcons[tabIdx] = iv;
-        navLabels[tabIdx] = lbl;
-        return new FrameLayoutWrapper(item);
-    }
+        navDots[tabIdx] = dot;
 
-    private final class FrameLayoutWrapper extends FrameLayout {
-        FrameLayoutWrapper(View child) {
-            super(MainActivity.this);
-            setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            addView(child, new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        }
+        FrameLayout wrap = new FrameLayout(this);
+        wrap.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        wrap.addView(item, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        return wrap;
     }
 
     private void switchTab(int tab) {
         activeTab = tab;
-        for (int i = 0; i < 3; i++) {
+        for (int i = 0; i < 4; i++) {
             boolean sel = (i == tab);
-            navPills[i].setBackground(sel ? M3.pillBg(this, M3.PRIMARY_CONT, 999f) : null);
-            navIcons[i].setColorFilter(sel ? M3.PRIMARY : M3.MUTED);
-            navLabels[i].setTextColor(sel ? M3.TEXT : M3.MUTED);
+            navIcons[i].setColorFilter(sel ? M3.PRIMARY : 0xFFB8C9DC);
+            navDots[i].setVisibility(sel ? View.VISIBLE : View.INVISIBLE);
         }
-        tvHeaderTitle.setText(tab == TAB_HOME ? "DriveLite" : (tab == TAB_TRIPS ? "Trips" : "Garage"));
         renderActiveTab();
     }
 
@@ -442,172 +407,443 @@ public class MainActivity extends Activity {
         if (contentHost == null) return;
         contentHost.removeAllViews();
         if (activeTab == TAB_HOME) {
-            contentHost.addView(buildHomeView());
+            contentHost.addView(buildConnectHomeView());
         } else if (activeTab == TAB_TRIPS) {
             contentHost.addView(buildTripsView());
-        } else {
+        } else if (activeTab == TAB_GARAGE) {
             contentHost.addView(buildGarageView());
+        } else {
+            contentHost.addView(buildSettingsView());
         }
     }
 
-    private void refreshDashboard(boolean userTriggered) {
+    private void updateSyncStatusLabel(boolean offlineError, String customErr) {
+        if (isRefreshing) {
+            lastSyncSubtitle = "Syncing from Cloud...";
+            lastSyncColor = M3.PRIMARY;
+            return;
+        }
+        if (offlineError) {
+            lastSyncSubtitle = customErr != null ? customErr : "Connectivity Lost";
+            lastSyncColor = M3.ERROR;
+            return;
+        }
+        if (dashboard.devices.isEmpty()) {
+            lastSyncSubtitle = "Stereo Not Paired";
+            lastSyncColor = M3.ERROR;
+            return;
+        }
+        long last = 0L;
+        for (Models.StereoDevice d : dashboard.devices) {
+            if (d.lastSyncMs > last) last = d.lastSyncMs;
+        }
+        if (last > 0L) {
+            long mins = Math.max(0L, (System.currentTimeMillis() - last) / 60_000L);
+            if (mins < 2) lastSyncSubtitle = "Connected · Synced just now";
+            else if (mins < 60) lastSyncSubtitle = "Connected · Synced " + mins + "m ago";
+            else {
+                SimpleDateFormat tf = new SimpleDateFormat("hh:mm a", Locale.getDefault());
+                lastSyncSubtitle = "Synced · " + tf.format(new Date(last));
+            }
+            lastSyncColor = M3.SUCCESS;
+        } else {
+            lastSyncSubtitle = "Stereo Paired · Waiting for Wi-Fi";
+            lastSyncColor = M3.WARNING;
+        }
+    }
+
+    private void refreshDashboard(final boolean showToast) {
         if (isRefreshing || !MobileStore.get(this).isSignedIn()) return;
         isRefreshing = true;
-        if (tvSyncStrip != null) {
-            tvSyncStrip.setText("↻ Syncing from cloud...");
-            tvSyncStrip.setTextColor(M3.PRIMARY);
-        }
-        if (pbSyncStrip != null) {
-            pbSyncStrip.setIndeterminate(true);
-            pbSyncStrip.setVisibility(View.VISIBLE);
-        }
+        updateSyncStatusLabel(false, null);
+        if (activeTab == TAB_HOME) renderActiveTab();
+
         ApiClient.fetchDashboard(this, new ApiClient.Callback<Models.Dashboard>() {
             @Override
             public void onSuccess(Models.Dashboard result) {
                 isRefreshing = false;
                 dashboard = result;
-                if (pbSyncStrip != null) {
-                    pbSyncStrip.setIndeterminate(false);
-                    pbSyncStrip.setProgress(100);
-                    pbSyncStrip.setVisibility(View.GONE);
-                }
-                if (tvSyncStrip != null) {
-                    SimpleDateFormat tf = new SimpleDateFormat("hh:mm a", Locale.getDefault());
-                    tvSyncStrip.setText("✓ Synced · " + result.trips.size() + " trips · " + tf.format(new Date()));
-                    tvSyncStrip.setTextColor(M3.SUCCESS);
-                }
+                updateSyncStatusLabel(false, null);
                 renderActiveTab();
+                if (showToast) {
+                    Toast.makeText(MainActivity.this, "Synced · " + result.trips.size() + " trips", Toast.LENGTH_SHORT).show();
+                }
             }
 
             @Override
             public void onError(int code, String msg) {
                 isRefreshing = false;
-                if (pbSyncStrip != null) pbSyncStrip.setVisibility(View.GONE);
                 if (code == 401) {
                     MobileStore.get(MainActivity.this).clearSession();
                     Toast.makeText(MainActivity.this, "Session expired. Please sign in again.", Toast.LENGTH_LONG).show();
                     showWelcomeScreen();
                     return;
                 }
-                if (tvSyncStrip != null) {
-                    tvSyncStrip.setText("• " + msg);
-                    tvSyncStrip.setTextColor(M3.WARNING);
+                updateSyncStatusLabel(true, "Connectivity Lost");
+                renderActiveTab();
+                if (showToast) {
+                    Toast.makeText(MainActivity.this, msg, Toast.LENGTH_SHORT).show();
                 }
             }
         });
     }
 
     // =========================================================================
-    // TAB 1: HOME (Material 3 Dashboard + Latest Drive + KPIs)
+    // TAB 1: SUZUKI CONNECT-STYLE HOME (NO FUEL · 6-DIGIT ODO · DZIRE HERO)
     // =========================================================================
 
-    private View buildHomeView() {
+    private View buildConnectHomeView() {
         ScrollView scroll = new ScrollView(this);
-        LinearLayout body = new LinearLayout(this);
-        body.setOrientation(LinearLayout.VERTICAL);
-        body.setPadding(M3.dp(this, 16), M3.dp(this, 4), M3.dp(this, 16), M3.dp(this, 24));
-        scroll.addView(body);
+        scroll.setFillViewport(true);
+        scroll.setVerticalScrollBarEnabled(false);
 
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(root, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        // 1) Top Header Bar: Avatar left | DRIVELITE connect + status center | Gear right
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(M3.dp(this, 18), M3.dp(this, 14), M3.dp(this, 18), M3.dp(this, 10));
+
+        TextView avatar = M3.label(this, getInitials(MobileStore.get(this).getDisplayName()), 14f, 0xFF0A1B30, true);
+        avatar.setGravity(Gravity.CENTER);
+        avatar.setBackground(M3.circleRipple(this, 0xFFD9E3EF, 0));
+        avatar.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { switchTab(TAB_SETTINGS); }
+        });
+        header.addView(avatar, new LinearLayout.LayoutParams(M3.dp(this, 36), M3.dp(this, 36)));
+
+        LinearLayout brandWrap = buildBrandLockup(lastSyncSubtitle, lastSyncColor);
+        header.addView(brandWrap, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        ImageView gear = new ImageView(this);
+        gear.setImageResource(R.drawable.ic_settings);
+        gear.setColorFilter(Color.WHITE);
+        int gp = M3.dp(this, 6);
+        gear.setPadding(gp, gp, gp, gp);
+        gear.setBackground(M3.circleRipple(this, 0x00000000, 0));
+        gear.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { switchTab(TAB_SETTINGS); }
+        });
+        header.addView(gear, new LinearLayout.LayoutParams(M3.dp(this, 36), M3.dp(this, 36)));
+        root.addView(header);
+
+        // Compute Today & Avg Speed metrics from real synced trips
         String todayStr = todayYmd();
-        double todayMeters = 0, totalMeters = 0, todayAvgSum = 0;
+        double todayMeters = 0.0, todayAvgSum = 0.0;
+        float todayMax = 0f;
         int todayCount = 0;
         for (Models.Trip t : dashboard.trips) {
-            totalMeters += t.meters;
             if (todayStr.equals(t.date)) {
                 todayMeters += t.meters;
                 todayAvgSum += t.avgKmh;
+                if (t.maxKmh > todayMax) todayMax = (float) t.maxKmh;
                 todayCount++;
             }
         }
-        double todayAvg = todayCount > 0 ? todayAvgSum / todayCount : 0;
+        Models.Trip latestTrip = dashboard.trips.isEmpty() ? null : dashboard.trips.get(0);
+        double gaugeAvgSpeed = todayCount > 0
+                ? (todayAvgSum / todayCount)
+                : (latestTrip != null ? latestTrip.avgKmh : 0.0);
+        String gaugeLabel = todayCount > 0 ? "Avg Speed" : (latestTrip != null ? "Last Avg" : "Avg Speed");
+        double odometerKm = dashboard.effectiveOdometerKm();
 
-        // Hero Today Summary Card
-        LinearLayout hero = new LinearLayout(this);
-        hero.setOrientation(LinearLayout.VERTICAL);
-        GradientDrawable heroGrad = new GradientDrawable(
-                GradientDrawable.Orientation.TL_BR,
-                new int[]{0xFF172C4A, 0xFF111827}
-        );
-        heroGrad.setCornerRadius(M3.dp(this, 24));
-        heroGrad.setStroke(M3.dp(this, 1), 0xFF28436A);
-        hero.setBackground(heroGrad);
-        hero.setPadding(M3.dp(this, 20), M3.dp(this, 18), M3.dp(this, 20), M3.dp(this, 18));
-
-        LinearLayout hTop = new LinearLayout(this);
-        hTop.setOrientation(LinearLayout.HORIZONTAL);
-        hTop.setGravity(Gravity.CENTER_VERTICAL);
-        hTop.addView(M3.label(this, "TODAY'S DRIVE", 11f, M3.PRIMARY, true),
-                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        hTop.addView(M3.pillChip(this, dashboard.devices.size() > 0 ? "✓ STEREO LINKED" : "PAIR STEREO",
-                dashboard.devices.size() > 0 ? M3.SUCCESS : M3.WARNING,
-                dashboard.devices.size() > 0 ? M3.SUCCESS_CONT : 0xFF332611));
-        hero.addView(hTop);
-
-        LinearLayout kmRow = new LinearLayout(this);
-        kmRow.setOrientation(LinearLayout.HORIZONTAL);
-        kmRow.setGravity(Gravity.BOTTOM);
-        kmRow.setPadding(0, M3.dp(this, 8), 0, 0);
-        TextView bigKm = M3.label(this, String.format(Locale.US, "%.1f", todayMeters / 1000.0), 44f, M3.TEXT, true);
-        bigKm.setIncludeFontPadding(false);
-        kmRow.addView(bigKm);
-        TextView bigUnit = M3.label(this, " km", 18f, M3.MUTED, true);
-        bigUnit.setPadding(0, 0, 0, M3.dp(this, 6));
-        kmRow.addView(bigUnit);
-        hero.addView(kmRow);
-
-        hero.addView(M3.label(this,
-                todayCount + (todayCount == 1 ? " trip today" : " trips today")
-                        + "  ·  Avg " + Math.round(todayAvg) + " km/h",
-                13f, M3.MUTED, false));
-        body.addView(hero);
-
-        // 2-Column KPI Cards
-        LinearLayout row2 = new LinearLayout(this);
-        row2.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams r2Lp = new LinearLayout.LayoutParams(
+        // 2) Top Outlined Status Card (NO Fuel level/Range! Today | Odometer | 4 green status icons)
+        LinearLayout statusCard = new LinearLayout(this);
+        statusCard.setOrientation(LinearLayout.VERTICAL);
+        statusCard.setBackground(M3.cardBg(this, 0x55081526, 0xFF536C89, 20f));
+        statusCard.setPadding(M3.dp(this, 18), M3.dp(this, 16), M3.dp(this, 18), M3.dp(this, 14));
+        LinearLayout.LayoutParams scLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        r2Lp.topMargin = M3.dp(this, 12);
-        row2.addView(buildStatCard("ALL-TIME", String.format(Locale.US, "%.1f km", totalMeters / 1000.0), M3.PRIMARY), weightLp(0, 6));
-        row2.addView(buildStatCard("TOTAL TRIPS", String.valueOf(dashboard.trips.size()), M3.SECONDARY), weightLp(6, 0));
-        body.addView(row2, r2Lp);
+        scLp.setMargins(M3.dp(this, 16), M3.dp(this, 8), M3.dp(this, 16), 0);
 
-        if (dashboard.trips.isEmpty()) {
-            body.addView(buildEmptyTripsCard());
-        } else {
-            // Latest Drive featured card with MiniRouteView
-            TextView sec = M3.label(this, "Latest Drives", 16f, M3.TEXT, true);
-            LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            sLp.setMargins(M3.dp(this, 2), M3.dp(this, 20), 0, M3.dp(this, 10));
-            body.addView(sec, sLp);
+        LinearLayout topMetrics = new LinearLayout(this);
+        topMetrics.setOrientation(LinearLayout.HORIZONTAL);
+        topMetrics.setGravity(Gravity.CENTER_VERTICAL);
 
-            int max = Math.min(5, dashboard.trips.size());
-            for (int i = 0; i < max; i++) {
-                body.addView(buildTripCard(dashboard.trips.get(i), i == 0));
+        // Left side: Today's Drive (replaces dismissed Fuel/Range)
+        LinearLayout leftCol = new LinearLayout(this);
+        leftCol.setOrientation(LinearLayout.VERTICAL);
+        leftCol.setClickable(true);
+        leftCol.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { switchTab(TAB_TRIPS); }
+        });
+        leftCol.addView(M3.label(this, "Today", 13.5f, 0xFF8AA1BA, false));
+        LinearLayout todayValRow = new LinearLayout(this);
+        todayValRow.setOrientation(LinearLayout.HORIZONTAL);
+        todayValRow.setGravity(Gravity.BOTTOM);
+        todayValRow.setPadding(0, M3.dp(this, 6), 0, 0);
+        TextView tvTodayNum = M3.label(this, String.format(Locale.US, "%.1f", todayMeters / 1000.0), 23f, Color.WHITE, false);
+        tvTodayNum.setIncludeFontPadding(false);
+        todayValRow.addView(tvTodayNum);
+        TextView tvTodayUnit = M3.label(this, " km", 13.5f, 0xFF8AA1BA, false);
+        tvTodayUnit.setPadding(0, 0, 0, M3.dp(this, 2));
+        todayValRow.addView(tvTodayUnit);
+        leftCol.addView(todayValRow);
+        TextView tvTodayMeta = M3.label(this,
+                todayCount + (todayCount == 1 ? " trip" : " trips")
+                        + (todayMax > 1 ? " · Max " + Math.round(todayMax) : ""),
+                10.5f, 0xFF6982A0, false);
+        tvTodayMeta.setPadding(0, M3.dp(this, 3), 0, 0);
+        leftCol.addView(tvTodayMeta);
+        topMetrics.addView(leftCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        // Thin vertical divider matching reference card
+        View vDiv = new View(this);
+        vDiv.setBackgroundColor(0xFF4C6480);
+        LinearLayout.LayoutParams vdLp = new LinearLayout.LayoutParams(M3.dp(this, 1), M3.dp(this, 50));
+        vdLp.setMargins(M3.dp(this, 10), 0, M3.dp(this, 14), 0);
+        topMetrics.addView(vDiv, vdLp);
+
+        // Right side: Classic 6-digit Odometer (tappable to set reading!)
+        LinearLayout rightCol = new LinearLayout(this);
+        rightCol.setOrientation(LinearLayout.VERTICAL);
+        rightCol.setClickable(true);
+        rightCol.setFocusable(true);
+        rightCol.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { showSetOdometerDialog(); }
+        });
+
+        LinearLayout odoLabelRow = new LinearLayout(this);
+        odoLabelRow.setOrientation(LinearLayout.HORIZONTAL);
+        odoLabelRow.setGravity(Gravity.CENTER_VERTICAL);
+        odoLabelRow.addView(M3.label(this, "Odometer", 13.5f, 0xFF8AA1BA, false));
+        ImageView editIco = M3.icon(this, R.drawable.ic_edit, 0xFF567494, 12.5f);
+        LinearLayout.LayoutParams eiLp = (LinearLayout.LayoutParams) editIco.getLayoutParams();
+        eiLp.leftMargin = M3.dp(this, 6);
+        odoLabelRow.addView(editIco);
+        rightCol.addView(odoLabelRow);
+
+        LinearLayout odoValRow = new LinearLayout(this);
+        odoValRow.setOrientation(LinearLayout.HORIZONTAL);
+        odoValRow.setGravity(Gravity.BOTTOM);
+        odoValRow.setPadding(0, M3.dp(this, 6), 0, 0);
+
+        TextView tvOdoDigits = new TextView(this);
+        tvOdoDigits.setText(formatStyledOdometer(odometerKm));
+        tvOdoDigits.setTextSize(TypedValue.COMPLEX_UNIT_SP, 23f);
+        tvOdoDigits.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        tvOdoDigits.setLetterSpacing(0.05f);
+        tvOdoDigits.setIncludeFontPadding(false);
+        odoValRow.addView(tvOdoDigits);
+
+        TextView tvOdoUnit = M3.label(this, " km", 13.5f, 0xFF8AA1BA, false);
+        tvOdoUnit.setPadding(0, 0, 0, M3.dp(this, 2));
+        odoValRow.addView(tvOdoUnit);
+        rightCol.addView(odoValRow);
+
+        TextView tvOdoHint = M3.label(this,
+                dashboard.odometer != null && dashboard.odometer.setAtMs > 0L
+                        ? "Auto-updates from trips · Tap to edit"
+                        : "Tap to set dashboard reading",
+                10.5f, 0xFF6982A0, false);
+        tvOdoHint.setPadding(0, M3.dp(this, 3), 0, 0);
+        rightCol.addView(tvOdoHint);
+        topMetrics.addView(rightCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.18f));
+        statusCard.addView(topMetrics);
+
+        // Bottom Green Status Icons Row (matches Suzuki Connect emerald icon row)
+        LinearLayout iconRow = new LinearLayout(this);
+        iconRow.setOrientation(LinearLayout.HORIZONTAL);
+        iconRow.setGravity(Gravity.CENTER);
+        iconRow.setPadding(M3.dp(this, 8), M3.dp(this, 18), M3.dp(this, 8), M3.dp(this, 4));
+        boolean paired = !dashboard.devices.isEmpty();
+        boolean hasTrips = !dashboard.trips.isEmpty();
+        boolean syncedOk = (lastSyncColor == M3.SUCCESS);
+
+        iconRow.addView(buildStatusIcon(R.drawable.ic_stat_cloud, syncedOk || hasTrips));
+        iconRow.addView(buildStatusIcon(R.drawable.ic_stat_stereo, paired));
+        iconRow.addView(buildStatusIcon(R.drawable.ic_stat_gps, hasTrips));
+        iconRow.addView(buildStatusIcon(R.drawable.ic_stat_car, true));
+        statusCard.addView(iconRow);
+        root.addView(statusCard, scLp);
+
+        // 3) Centered Avg Speed Dial Gauge + Left Floating Quick Action Button
+        FrameLayout gaugeSection = new FrameLayout(this);
+        LinearLayout.LayoutParams gsLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, M3.dp(this, 152));
+        gsLp.topMargin = M3.dp(this, 10);
+
+        AvgSpeedGaugeView gauge = new AvgSpeedGaugeView(this);
+        gauge.setAvgSpeed(gaugeAvgSpeed, "km/h", gaugeLabel);
+        FrameLayout.LayoutParams gLp = new FrameLayout.LayoutParams(
+                M3.dp(this, 146), M3.dp(this, 146), Gravity.CENTER);
+        gaugeSection.addView(gauge, gLp);
+
+        // Floating circular button on left (matching reference photo!) -> Sync / Refresh
+        FrameLayout fabWrap = new FrameLayout(this);
+        FrameLayout.LayoutParams fwLp = new FrameLayout.LayoutParams(
+                M3.dp(this, 50), M3.dp(this, 50), Gravity.START | Gravity.CENTER_VERTICAL);
+        fwLp.leftMargin = M3.dp(this, 18);
+        fwLp.bottomMargin = M3.dp(this, 10);
+
+        ImageView fabSync = new ImageView(this);
+        fabSync.setImageResource(R.drawable.ic_refresh);
+        fabSync.setColorFilter(Color.WHITE);
+        int fp = M3.dp(this, 13);
+        fabSync.setPadding(fp, fp, fp, fp);
+        GradientDrawable fabBg = new GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                new int[]{0xFF143C6B, 0xFF0A213D}
+        );
+        fabBg.setShape(GradientDrawable.OVAL);
+        fabBg.setStroke(M3.dp(this, 1), 0xFF2863A3);
+        fabSync.setBackground(fabBg);
+        fabSync.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { refreshDashboard(true); }
+        });
+        fabWrap.addView(fabSync, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        // Tiny emerald status dot on top-right of the floating action button
+        View statusDot = new View(this);
+        GradientDrawable sdBg = new GradientDrawable();
+        sdBg.setShape(GradientDrawable.OVAL);
+        sdBg.setColor(syncedOk ? M3.SUCCESS : (paired ? M3.WARNING : M3.ERROR));
+        sdBg.setStroke(M3.dp(this, 1), 0xFF040B15);
+        statusDot.setBackground(sdBg);
+        FrameLayout.LayoutParams sdotLp = new FrameLayout.LayoutParams(
+                M3.dp(this, 10), M3.dp(this, 10), Gravity.TOP | Gravity.END);
+        sdotLp.setMargins(0, M3.dp(this, 2), M3.dp(this, 2), 0);
+        fabWrap.addView(statusDot, sdotLp);
+
+        gaugeSection.addView(fabWrap, fwLp);
+        root.addView(gaugeSection, gsLp);
+
+        // 4) Bottom Hero Perspective Road + Glowing Blue Route + User's Dzire ZXi+ Photo
+        ConnectHeroRoadView heroRoad = new ConnectHeroRoadView(this);
+        heroRoad.setLatestTrip(latestTrip);
+        final Models.Trip latestRef = latestTrip;
+        heroRoad.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (latestRef != null) {
+                    Intent i = new Intent(MainActivity.this, TripDetailActivity.class);
+                    i.putExtra(TripDetailActivity.EXTRA_TRIP_JSON, latestRef.toJson().toString());
+                    startActivity(i);
+                } else {
+                    switchTab(TAB_GARAGE);
+                }
             }
-            if (dashboard.trips.size() > 5) {
-                TextView btnAll = M3.tonalButton(this, "View All " + dashboard.trips.size() + " Trips", M3.PRIMARY, M3.PRIMARY_CONT);
-                btnAll.setOnClickListener(new View.OnClickListener() {
-                    @Override public void onClick(View v) { switchTab(TAB_TRIPS); }
-                });
-                body.addView(btnAll);
-            }
-        }
+        });
+        LinearLayout.LayoutParams hrLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+        heroRoad.setMinimumHeight(M3.dp(this, 280));
+        root.addView(heroRoad, hrLp);
+
         return scroll;
     }
 
+    private View buildStatusIcon(int resId, boolean active) {
+        FrameLayout f = new FrameLayout(this);
+        f.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        ImageView iv = new ImageView(this);
+        iv.setImageResource(resId);
+        iv.setColorFilter(active ? M3.SUCCESS : 0xFF425A75);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(M3.dp(this, 24), M3.dp(this, 24), Gravity.CENTER);
+        f.addView(iv, lp);
+        return f;
+    }
+
+    /**
+     * Formats odometer like Suzuki Connect: "000823" with dim leading zeros and crisp bright digits.
+     */
+    private SpannableString formatStyledOdometer(double km) {
+        long whole = Math.max(0L, Math.round(km));
+        String full = String.format(Locale.US, "%06d", whole);
+        int firstNonZero = full.length() - 1;
+        for (int i = 0; i < full.length(); i++) {
+            if (full.charAt(i) != '0') {
+                firstNonZero = i;
+                break;
+            }
+        }
+        SpannableString ss = new SpannableString(full);
+        if (firstNonZero > 0) {
+            ss.setSpan(new ForegroundColorSpan(0xFF3E556F), 0, firstNonZero, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        ss.setSpan(new ForegroundColorSpan(0xFFF8FAFC), firstNonZero, full.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        return ss;
+    }
+
     // =========================================================================
-    // TAB 2: TRIPS (Filter Chips + Search + All Trip Cards)
+    // SET ODOMETER DIALOG (Syncs to Cloud Hub -> Stereo)
+    // =========================================================================
+
+    private void showSetOdometerDialog() {
+        final EditText input = new EditText(this);
+        input.setHint("e.g. 823 or 12450");
+        input.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        double cur = dashboard.effectiveOdometerKm();
+        if (cur > 0.0) {
+            input.setText(String.valueOf(Math.round(cur)));
+            input.setSelection(input.getText().length());
+        }
+        input.setTextColor(M3.TEXT);
+        input.setHintTextColor(M3.SUBTLE);
+        input.setGravity(Gravity.CENTER);
+        input.setTextSize(TypedValue.COMPLEX_UNIT_SP, 24f);
+        input.setPadding(M3.dp(this, 16), M3.dp(this, 16), M3.dp(this, 16), M3.dp(this, 16));
+
+        new AlertDialog.Builder(this, R.style.M3DialogTheme)
+                .setTitle("Update Odometer Reading (km)")
+                .setMessage("Enter your car's current dashboard odometer reading. Future trips synced from your car stereo automatically add onto this reading.")
+                .setView(input)
+                .setPositiveButton("Save & Sync", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int w) {
+                        String raw = input.getText().toString().trim().replace(",", "");
+                        try {
+                            final double val = Double.parseDouble(raw);
+                            if (val < 0 || val > 9_999_999) {
+                                Toast.makeText(MainActivity.this, "Enter a valid km reading.", Toast.LENGTH_SHORT).show();
+                                return;
+                            }
+                            ApiClient.setOdometer(MainActivity.this, val, new ApiClient.Callback<JSONObject>() {
+                                @Override
+                                public void onSuccess(JSONObject result) {
+                                    JSONObject odo = result.optJSONObject("odometer");
+                                    if (odo != null) {
+                                        dashboard.odometer = Models.Odometer.fromJson(odo);
+                                    }
+                                    Toast.makeText(MainActivity.this, "Odometer updated & synced!", Toast.LENGTH_SHORT).show();
+                                    renderActiveTab();
+                                    refreshDashboard(false);
+                                }
+
+                                @Override
+                                public void onError(int code, String msg) {
+                                    Toast.makeText(MainActivity.this, msg, Toast.LENGTH_LONG).show();
+                                }
+                            });
+                        } catch (Exception e) {
+                            Toast.makeText(MainActivity.this, "Enter a valid number.", Toast.LENGTH_SHORT).show();
+                        }
+                    }
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    // =========================================================================
+    // TAB 2: TRIPS (Search + Filters + Route Cards)
     // =========================================================================
 
     private View buildTripsView() {
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+
+        page.addView(buildSubPageHeader("Trips", true));
+
         ScrollView scroll = new ScrollView(this);
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
         body.setPadding(M3.dp(this, 16), M3.dp(this, 4), M3.dp(this, 16), M3.dp(this, 24));
         scroll.addView(body);
 
-        // Search bar (Material 3 filled pill)
         LinearLayout searchBox = new LinearLayout(this);
         searchBox.setOrientation(LinearLayout.HORIZONTAL);
         searchBox.setGravity(Gravity.CENTER_VERTICAL);
@@ -627,7 +863,6 @@ public class MainActivity extends Activity {
         searchBox.addView(etSearch, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         body.addView(searchBox);
 
-        // Filter Chips row
         LinearLayout chips = new LinearLayout(this);
         chips.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams chLp = new LinearLayout.LayoutParams(
@@ -664,7 +899,8 @@ public class MainActivity extends Activity {
                 populateFilteredTrips(listContainer);
             }
         });
-        return scroll;
+        page.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        return page;
     }
 
     private void populateFilteredTrips(LinearLayout container) {
@@ -681,7 +917,7 @@ public class MainActivity extends Activity {
                 String hay = (t.title + " " + t.startName + " " + t.endName).toLowerCase(Locale.US);
                 if (!hay.contains(searchQuery)) continue;
             }
-            container.addView(buildTripCard(t, false));
+            container.addView(buildTripCard(t, shown == 0));
             shown++;
         }
         if (shown == 0) {
@@ -690,22 +926,52 @@ public class MainActivity extends Activity {
     }
 
     // =========================================================================
-    // TAB 3: GARAGE (Pair Stereo + Devices + Saved Places + Account)
+    // TAB 3: GARAGE (Odometer Card + Pair Stereo + Connected Stereos)
     // =========================================================================
 
     private View buildGarageView() {
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.addView(buildSubPageHeader("Garage", true));
+
         ScrollView scroll = new ScrollView(this);
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
         body.setPadding(M3.dp(this, 16), M3.dp(this, 4), M3.dp(this, 16), M3.dp(this, 24));
         scroll.addView(body);
 
+        // Odometer Reading Card
+        LinearLayout odoCard = new LinearLayout(this);
+        odoCard.setOrientation(LinearLayout.VERTICAL);
+        odoCard.setBackground(M3.cardBg(this, M3.CARD, M3.OUTLINE, 22f));
+        odoCard.setPadding(M3.dp(this, 18), M3.dp(this, 16), M3.dp(this, 18), M3.dp(this, 16));
+        odoCard.addView(M3.label(this, "Vehicle Odometer", 17f, M3.TEXT, true));
+        TextView odoNum = new TextView(this);
+        odoNum.setText(formatStyledOdometer(dashboard.effectiveOdometerKm()));
+        odoNum.setTextSize(TypedValue.COMPLEX_UNIT_SP, 32f);
+        odoNum.setLetterSpacing(0.08f);
+        odoNum.setPadding(0, M3.dp(this, 6), 0, M3.dp(this, 2));
+        odoCard.addView(odoNum);
+        odoCard.addView(M3.label(this, "Automatically adds distance from every synced trip.", 12.5f, M3.MUTED, false));
+        TextView btnSetOdo = M3.tonalButton(this, "Update Odometer Reading", M3.PRIMARY, M3.PRIMARY_CONT);
+        btnSetOdo.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { showSetOdometerDialog(); }
+        });
+        LinearLayout.LayoutParams soLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        soLp.topMargin = M3.dp(this, 12);
+        odoCard.addView(btnSetOdo, soLp);
+        body.addView(odoCard);
+
         // Pair Stereo Card
         LinearLayout pairCard = new LinearLayout(this);
         pairCard.setOrientation(LinearLayout.VERTICAL);
         pairCard.setBackground(M3.cardBg(this, M3.CARD, M3.OUTLINE, 22f));
         pairCard.setPadding(M3.dp(this, 18), M3.dp(this, 18), M3.dp(this, 18), M3.dp(this, 18));
-        pairCard.addView(M3.label(this, "Pair Your Car Stereo", 18f, M3.TEXT, true));
+        LinearLayout.LayoutParams pcLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        pcLp.topMargin = M3.dp(this, 14);
+        pairCard.addView(M3.label(this, "Pair Your Car Stereo", 17f, M3.TEXT, true));
         TextView pSub = M3.label(this,
                 "Generate a 6-digit code and enter it inside DriveLite ⚙ → Cloud Sync & Phone App on your car stereo.",
                 13f, M3.MUTED, false);
@@ -743,7 +1009,7 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         gLp.topMargin = M3.dp(this, 12);
         pairCard.addView(btnGen, gLp);
-        body.addView(pairCard);
+        body.addView(pairCard, pcLp);
 
         if (!currentPairCode.isEmpty()) {
             handler.removeCallbacks(pairCountdownRunnable);
@@ -790,6 +1056,37 @@ public class MainActivity extends Activity {
         }
         body.addView(devCard, dvLp);
 
+        page.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        return page;
+    }
+
+    // =========================================================================
+    // TAB 4: SETTINGS & ACCOUNT (Saved Places + Profile + Sign Out)
+    // =========================================================================
+
+    private View buildSettingsView() {
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.addView(buildSubPageHeader("Settings", false));
+
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(M3.dp(this, 16), M3.dp(this, 4), M3.dp(this, 16), M3.dp(this, 24));
+        scroll.addView(body);
+
+        // Profile Card
+        LinearLayout accCard = new LinearLayout(this);
+        accCard.setOrientation(LinearLayout.VERTICAL);
+        accCard.setBackground(M3.cardBg(this, M3.CARD, M3.OUTLINE, 22f));
+        accCard.setPadding(M3.dp(this, 18), M3.dp(this, 16), M3.dp(this, 18), M3.dp(this, 16));
+        accCard.addView(M3.label(this, MobileStore.get(this).getDisplayName(), 18f, M3.TEXT, true));
+        TextView em = M3.label(this, MobileStore.get(this).getEmail(), 13f, M3.MUTED, false);
+        em.setPadding(0, M3.dp(this, 3), 0, M3.dp(this, 12));
+        accCard.addView(em);
+        accCard.addView(M3.pillChip(this, lastSyncSubtitle, lastSyncColor, 0xFF0E223A));
+        body.addView(accCard);
+
         // Saved Places Card
         LinearLayout placeCard = new LinearLayout(this);
         placeCard.setOrientation(LinearLayout.VERTICAL);
@@ -826,20 +1123,18 @@ public class MainActivity extends Activity {
         }
         body.addView(placeCard, plLp);
 
-        // Account Card
-        LinearLayout accCard = new LinearLayout(this);
-        accCard.setOrientation(LinearLayout.VERTICAL);
-        accCard.setBackground(M3.cardBg(this, M3.CARD, M3.OUTLINE, 22f));
-        accCard.setPadding(M3.dp(this, 18), M3.dp(this, 16), M3.dp(this, 18), M3.dp(this, 16));
-        LinearLayout.LayoutParams acLp = new LinearLayout.LayoutParams(
+        // App Info + Sign Out
+        LinearLayout infoCard = new LinearLayout(this);
+        infoCard.setOrientation(LinearLayout.VERTICAL);
+        infoCard.setBackground(M3.cardBg(this, M3.CARD, M3.OUTLINE, 22f));
+        infoCard.setPadding(M3.dp(this, 18), M3.dp(this, 16), M3.dp(this, 18), M3.dp(this, 16));
+        LinearLayout.LayoutParams iLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        acLp.topMargin = M3.dp(this, 14);
-        accCard.addView(M3.label(this, "Account", 16f, M3.TEXT, true));
-        TextView accTxt = M3.label(this,
-                MobileStore.get(this).getDisplayName() + "\n" + MobileStore.get(this).getEmail(),
-                13f, M3.MUTED, false);
-        accTxt.setPadding(0, M3.dp(this, 6), 0, M3.dp(this, 14));
-        accCard.addView(accTxt);
+        iLp.topMargin = M3.dp(this, 14);
+        infoCard.addView(M3.label(this, "DriveLite connect v3.0.0", 15f, M3.TEXT, true));
+        TextView iv = M3.label(this, "Connected to DriveLite Cloud Hub · asia-southeast1\nAll driving & GPS logging stays 100% offline on stereo.", 12.5f, M3.MUTED, false);
+        iv.setPadding(0, M3.dp(this, 4), 0, M3.dp(this, 14));
+        infoCard.addView(iv);
         TextView btnSignOut = M3.tonalButton(this, "Sign Out", M3.ERROR, M3.ERROR_CONT);
         btnSignOut.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
@@ -849,14 +1144,37 @@ public class MainActivity extends Activity {
                 showWelcomeScreen();
             }
         });
-        accCard.addView(btnSignOut);
-        body.addView(accCard, acLp);
+        infoCard.addView(btnSignOut);
+        body.addView(infoCard, iLp);
 
-        return scroll;
+        page.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        return page;
+    }
+
+    private View buildSubPageHeader(String title, boolean showRefresh) {
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setPadding(M3.dp(this, 18), M3.dp(this, 16), M3.dp(this, 16), M3.dp(this, 12));
+        bar.addView(M3.label(this, title, 22f, M3.TEXT, true),
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        if (showRefresh) {
+            ImageView btnRefresh = new ImageView(this);
+            btnRefresh.setImageResource(R.drawable.ic_refresh);
+            btnRefresh.setColorFilter(M3.TEXT);
+            int rp = M3.dp(this, 9);
+            btnRefresh.setPadding(rp, rp, rp, rp);
+            btnRefresh.setBackground(M3.circleRipple(this, M3.CARD, M3.OUTLINE));
+            btnRefresh.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { refreshDashboard(true); }
+            });
+            bar.addView(btnRefresh, new LinearLayout.LayoutParams(M3.dp(this, 38), M3.dp(this, 38)));
+        }
+        return bar;
     }
 
     // =========================================================================
-    // REUSABLE MATERIAL 3 CARDS & HELPERS
+    // REUSABLE TRIP CARD & HELPERS
     // =========================================================================
 
     private View buildTripCard(final Models.Trip t, boolean featured) {
@@ -890,7 +1208,7 @@ public class MainActivity extends Activity {
         LinearLayout titleLine = new LinearLayout(this);
         titleLine.setOrientation(LinearLayout.HORIZONTAL);
         titleLine.setGravity(Gravity.CENTER_VERTICAL);
-        titleLine.addView(M3.label(this, t.title, 16.5f, M3.TEXT, true));
+        titleLine.addView(M3.label(this, t.title, 16f, M3.TEXT, true));
         TextView syncPill = M3.pillChip(this, "✓ Synced", M3.SUCCESS, M3.SUCCESS_CONT);
         syncPill.setTextSize(9.5f);
         syncPill.setPadding(M3.dp(this, 7), M3.dp(this, 2), M3.dp(this, 7), M3.dp(this, 2));
@@ -902,23 +1220,19 @@ public class MainActivity extends Activity {
         tCol.addView(M3.label(this, df.format(new Date(t.startMs)), 12f, M3.MUTED, false));
         top.addView(tCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        TextView dist = M3.label(this, t.formattedKm() + " km", 19f, M3.PRIMARY, true);
-        top.addView(dist);
+        top.addView(M3.label(this, t.formattedKm() + " km", 18.5f, M3.PRIMARY, true));
         card.addView(top);
 
-        // Start & End rows
         LinearLayout stops = new LinearLayout(this);
         stops.setOrientation(LinearLayout.VERTICAL);
         stops.setPadding(0, M3.dp(this, 10), 0, M3.dp(this, 10));
-        stops.addView(buildMiniStop(0xFF22C55E, t.displayStart()));
-        View sp = new View(this);
-        stops.addView(sp, new LinearLayout.LayoutParams(1, M3.dp(this, 5)));
-        stops.addView(buildMiniStop(0xFFEF4444, t.displayEnd()));
+        stops.addView(buildMiniStop(0xFF22E58B, t.displayStart()));
+        stops.addView(new View(this), new LinearLayout.LayoutParams(1, M3.dp(this, 5)));
+        stops.addView(buildMiniStop(0xFFFF5A5F, t.displayEnd()));
         card.addView(stops);
 
-        // Footer meta
         View div = new View(this);
-        div.setBackgroundColor(0xFF22304A);
+        div.setBackgroundColor(0xFF1A304A);
         card.addView(div, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, M3.dp(this, 1)));
 
         LinearLayout foot = new LinearLayout(this);
@@ -950,29 +1264,13 @@ public class MainActivity extends Activity {
         gd.setShape(GradientDrawable.OVAL);
         gd.setColor(color);
         dot.setBackground(gd);
-        LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(M3.dp(this, 9), M3.dp(this, 9));
+        LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(M3.dp(this, 8), M3.dp(this, 8));
         dLp.rightMargin = M3.dp(this, 9);
         r.addView(dot, dLp);
-        TextView tv = M3.label(this, text, 13f, 0xFFE2E8F0, false);
+        TextView tv = M3.label(this, text, 13f, 0xFFDCE7F5, false);
         tv.setSingleLine(true);
         r.addView(tv);
         return r;
-    }
-
-    private View buildStatCard(String lbl, String val, int color) {
-        LinearLayout c = new LinearLayout(this);
-        c.setOrientation(LinearLayout.VERTICAL);
-        c.setBackground(M3.cardBg(this, M3.CARD, M3.OUTLINE, 18f));
-        c.setPadding(M3.dp(this, 16), M3.dp(this, 14), M3.dp(this, 16), M3.dp(this, 14));
-        TextView l = M3.label(this, lbl, 10.5f, M3.SUBTLE, true);
-        l.setLetterSpacing(0.08f);
-        TextView v = M3.label(this, val, 22f, color, true);
-        LinearLayout.LayoutParams vLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        vLp.topMargin = M3.dp(this, 4);
-        c.addView(l);
-        c.addView(v, vLp);
-        return c;
     }
 
     private View buildEmptyTripsCard() {
